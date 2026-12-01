@@ -3,10 +3,26 @@ import {
   type PasswordFormSnapshot
 } from '@shared/passwordFormClassification'
 import type { ICapturedInput } from '@src/background/chromeRuntimeListener'
+import type { IInitStateRes } from '@src/content-script/contentScript'
+import type { WebInputElement } from '@shared/generated/graphqlBaseTypes'
 
 let capturedInputEvents: ICapturedInput[] = []
+let initialState: IInitStateRes | null = null
+
+export const setPreviewContentScriptState = (state: IInitStateRes | null) => {
+  initialState = state
+}
+
 export const trpc = {
-  getContentScriptInitialState: { query: async () => null },
+  getContentScriptInitialState: { query: async () => initialState },
+  addTOTPInput: {
+    mutate: async (input: WebInputElement) => {
+      if (new URLSearchParams(location.search).has('save-error')) {
+        throw new Error('Preview selector sync is unavailable')
+      }
+      localStorage.setItem('preview-totp-input', JSON.stringify(input))
+    }
+  },
   executeMainWorldAutofillFunction: { mutate: async () => [] },
   classifyPasswordForm: {
     mutate: async (snapshot: PasswordFormSnapshot) => {

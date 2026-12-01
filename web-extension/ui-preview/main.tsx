@@ -19,6 +19,7 @@ import {
   HackingPrizeBlogPreview
 } from './scenarios/AndroidUpdatesPreview'
 import { BitfinexTotpPreview } from './scenarios/BitfinexTotpPreview'
+import { NpmTotpPreview } from './scenarios/NpmTotpPreview'
 import { KostkohratkyPasswordPreview } from './scenarios/KostkohratkyPasswordPreview'
 import { GooglePasswordPreview } from './scenarios/GooglePasswordPreview'
 
@@ -70,6 +71,7 @@ const scenarios: Record<string, ComponentType> = {
   'hacking-prize-blog': HackingPrizeBlogPreview,
   'android-landing': AndroidLandingPreview,
   'bitfinex-totp': BitfinexTotpPreview,
+  'npm-totp': NpmTotpPreview,
   'totp-labels': TotpLabelsPreview,
   'vault-scrolling': VaultScrollingPreview,
   'clock-skew': ClockSkewPreview,
@@ -94,6 +96,7 @@ document.body.classList.toggle(
     requestedScenario !== 'signup' &&
     !requestedScenario.startsWith('android-') &&
     requestedScenario !== 'bitfinex-totp' &&
+    requestedScenario !== 'npm-totp' &&
     requestedScenario !== 'totp-labels' &&
     requestedScenario !== 'vault-scrolling' &&
     requestedScenario !== 'clock-skew' &&

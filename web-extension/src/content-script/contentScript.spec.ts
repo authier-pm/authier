@@ -35,7 +35,7 @@ vi.mock('./autofill', () => ({
   autofillEventsDispatched: new Set(),
   filledElements: new Set(),
   inputTypesFilledForThisPage: new Set(),
-  autofillValueIntoInput: vi.fn(),
+  markTotpFilled: vi.fn(),
   debouncedAutofill: Object.assign(vi.fn(), { cancel: vi.fn() })
 }))
 vi.mock('./domMutationObserver', () => ({

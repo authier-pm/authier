@@ -1,5 +1,12 @@
 # Extension UI preview
 
+The `npm-totp` scenario pairs the production popup and click-to-fill handler
+with a local npm-style sign-in form and a synthetic TOTP. Open
+`/?scenario=npm-totp&save-error=1` to simulate a failed selector save. Run
+`pnpm playwright:ui-preview npmTotp.spec.ts` from `web-extension` to verify
+the selected input receives the complete code and capture
+`docs/screenshots/npm-totp-filled.png`.
+
 The `credential-edit` scenario renders the production credential editor with a
 synthetic encrypted item and a local save mock. Open “Edit credential” to inspect
 the form. Run `pnpm playwright:ui-preview credentialEdit.spec.ts` from

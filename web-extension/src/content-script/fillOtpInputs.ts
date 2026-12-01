@@ -7,6 +7,15 @@ import { isElementVisibleInViewport } from './isElementInViewport'
 import { wait } from './wait'
 import { contentVaultSignal } from './contentVaultSession'
 
+const detectedOtpInputTypes = ['text', 'tel', 'number']
+const editableOtpInputTypes = [
+  ...detectedOtpInputTypes,
+  'password',
+  'search',
+  'email',
+  'url'
+]
+
 /** Write once: synthetic keystrokes also reach document-level OTP handlers. */
 const writeOtpValue = (
   input: HTMLInputElement,
@@ -18,7 +27,7 @@ const writeOtpValue = (
     'value'
   )?.set
   if (!setter || !isElementVisibleInViewport(input)) {
-    return
+    return false
   }
 
   input.focus()
@@ -35,6 +44,28 @@ const writeOtpValue = (
     dispatchedEvents.add(event)
     input.dispatchEvent(event)
   }
+  return true
+}
+
+export const fillSingleOtpInput = async (
+  input: HTMLInputElement,
+  code: string,
+  dispatchedEvents: Set<Event>,
+  signal: AbortSignal
+) => {
+  if (
+    signal.aborted ||
+    !editableOtpInputTypes.includes(input.type) ||
+    input.matches(':disabled') ||
+    input.readOnly ||
+    (input.maxLength !== -1 && input.maxLength < code.length)
+  ) {
+    return false
+  }
+  if (!writeOtpValue(input, code, dispatchedEvents)) return false
+
+  await wait(50)
+  return !signal.aborted && input.isConnected && input.value === code
 }
 
 const pasteOtpCode = (
@@ -78,16 +109,16 @@ export const fillOtpInputs = async (
     if (
       !input ||
       !inputs.includes(input) ||
-      !['text', 'tel', 'number'].includes(input.type) ||
-      input.disabled ||
-      input.readOnly ||
-      (input.maxLength !== -1 && input.maxLength < code.length)
+      !detectedOtpInputTypes.includes(input.type)
     )
       return null
-    writeOtpValue(input, code, dispatchedEvents)
-    await wait(50)
-    if (signal.aborted) return null
-    return input.isConnected && input.value === code ? [input] : null
+    const filled = await fillSingleOtpInput(
+      input,
+      code,
+      dispatchedEvents,
+      signal
+    )
+    return filled ? [input] : null
   }
 
   const boxes = segmented.inputs

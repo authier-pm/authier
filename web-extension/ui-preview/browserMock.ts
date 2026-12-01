@@ -1,6 +1,8 @@
 type BrowserMessage = Record<string, unknown>
+type RuntimeMessageListener = (message: unknown, sender: { id: string }) => void
 
 const pausedDomains = new Set<string>()
+const runtimeMessageListeners = new Set<RuntimeMessageListener>()
 const sessionStorage: Record<string, unknown> = {}
 type StorageChanges = Record<string, { oldValue?: unknown; newValue?: unknown }>
 const storageListeners = new Set<
@@ -45,6 +47,11 @@ export const setPreviewTabMessageHandler = (
 export const setPreviewMessageHandler = (handler: typeof messageHandler) => {
   messageHandler = handler
 }
+export const dispatchPreviewRuntimeMessage = (message: unknown) => {
+  for (const listener of runtimeMessageListeners) {
+    listener(message, { id: browser.runtime.id })
+  }
+}
 export const getPreviewBadgeText = () => badgeText
 export const getPreviewActiveTabId = () => activeTabId
 export const subscribePreviewTab = (listener: () => void) => {
@@ -70,7 +77,11 @@ const isBrowserMessage = (message: unknown): message is BrowserMessage =>
 const browser = {
   runtime: {
     id: 'authier-preview',
-    onMessage: { addListener: () => undefined },
+    onMessage: {
+      addListener: (listener: RuntimeMessageListener) => {
+        runtimeMessageListeners.add(listener)
+      }
+    },
     getURL: (path = '') => {
       if (path === '' || path.startsWith('js/'))
         return `chrome-extension://authier-preview/${path}`
