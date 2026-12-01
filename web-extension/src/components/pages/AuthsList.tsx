@@ -46,6 +46,7 @@ const OtpCode = ({ totpSecret }: { totpSecret: ITOTPSecret }) => {
   } else {
     otpCode = generatedOtpCode
   }
+  const fillLabel = t`Fill TOTP into input on screen by point&click`
 
   useEffect(() => {
     setShowWhole(false)
@@ -111,9 +112,10 @@ const OtpCode = ({ totpSecret }: { totpSecret: ITOTPSecret }) => {
 
         <Tooltip
           className="left-auto right-0 translate-x-0"
-          content={t`Fill TOTP into input on screen by point&click`}
+          content={fillLabel}
         >
           <Button
+            aria-label={fillLabel}
             disabled={Boolean(otpCodeError)}
             size="icon"
             variant="primary"

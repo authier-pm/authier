@@ -70,7 +70,7 @@ function safeGenerateTotpCode(totpSecret: ITOTPSecret) {
   return otpCode
 }
 
-const markTotpFilled = (inputs: HTMLInputElement[]) => {
+export const markTotpFilled = (inputs: HTMLInputElement[]) => {
   inputs.forEach((el) => filledElements.add(el))
   inputTypesFilledForThisPage.add(WebInputType.TOTP)
   notyf.success('Autofilled 2FA code')

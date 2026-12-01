@@ -7,10 +7,7 @@ import {
   isLikelyEmail
 } from './DOMEventsRecorder'
 import debug from 'debug'
-import {
-  WebInputElement,
-  WebInputType
-} from '../../../shared/generated/graphqlBaseTypes'
+import { WebInputType } from '../../../shared/generated/graphqlBaseTypes'
 
 import {
   bodyInputChangeEmitter,
@@ -19,12 +16,13 @@ import {
 import {
   autofill,
   autofillEventsDispatched,
-  autofillValueIntoInput,
   debouncedAutofill,
   filledElements,
   inputTypesFilledForThisPage,
+  markTotpFilled,
   IDecryptedSecrets
 } from './autofill'
+import { fillSingleOtpInput } from './fillOtpInputs'
 import {
   recordInputs,
   contentScriptRender,
@@ -321,10 +319,12 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
 
 let inputWatchCleanup: (() => void) | undefined
 let inputWatchGeneration = 0
+let pendingTotpFill: TotpFillOnClickMessage | undefined
 
 export const clearContentScriptVault = () => {
   inputWatchGeneration += 1
   invalidateContentVaultSession()
+  pendingTotpFill = undefined
   inputWatchCleanup?.()
   inputWatchCleanup = undefined
   debouncedAutofill.cancel()
@@ -374,6 +374,52 @@ new MutationObserver(() => {
   }
 }).observe(document, { subtree: true, childList: true })
 
+async function fillSelectedTotpInput(event: MouseEvent) {
+  if (!event.isTrusted || !pendingTotpFill) return
+
+  const otpCode = pendingTotpFill.event?.otpCode
+  const signal = contentVaultSignal()
+  pendingTotpFill = undefined
+  document.removeEventListener('click', fillSelectedTotpInput, true)
+  event.preventDefault()
+  event.stopPropagation()
+
+  const input = event.target
+  if (!(input instanceof HTMLInputElement)) {
+    notyf.error('You must select an input element')
+    return
+  }
+
+  const url = location.href
+  if (otpCode) {
+    const filled = await fillSingleOtpInput(
+      input,
+      otpCode,
+      autofillEventsDispatched,
+      signal
+    )
+    if (signal.aborted) return
+    if (!filled) {
+      notyf.error('Could not fill the one-time password')
+      return
+    }
+    markTotpFilled([input])
+  }
+
+  // Remembering the field must not hold up the fill.
+  try {
+    const { css, domOrdinal } = getSelectorForElement(input)
+    await trpc.addTOTPInput.mutate({
+      domPath: css,
+      domOrdinal,
+      kind: WebInputType.TOTP,
+      url
+    })
+  } catch (error) {
+    log('Could not save the selected TOTP field', error)
+  }
+}
+
 browser.runtime.onMessage.addListener((message: unknown, sender) => {
   if (sender.id !== browser.runtime.id) return
   if (isVaultLockMessage(message)) {
@@ -385,51 +431,16 @@ browser.runtime.onMessage.addListener((message: unknown, sender) => {
     return
   }
 
-  if (!isTotpFillOnClickMessage(message)) {
+  if (
+    !isTotpFillOnClickMessage(message) ||
+    !stateInitRes?.extensionDeviceReady
+  ) {
     return
   }
-  if (!stateInitRes?.extensionDeviceReady) return
-  const signal = contentVaultSignal()
 
-  const totpMessage = message
-
-  if (totpMessage.kind === PopupActionsEnum.TOTP_FILL_ON_CLICK) {
-    async function elementSelected(event) {
-      if (signal.aborted) return
-      event.preventDefault()
-      event.stopPropagation() // Stop the event from propagating further
-
-      document.removeEventListener('click', elementSelected, true) // Remove the event listener
-
-      const selectedElement = event.target // Correctly gets the clicked element
-      if (selectedElement.tagName !== 'INPUT') {
-        notyf.error('You must select an input element')
-        return
-      }
-      selectedElement.style.backgroundColor = 'yellow' // Highlight the selected element
-
-      const elementSelector = getSelectorForElement(selectedElement)
-      const webInput: WebInputElement = {
-        domPath: elementSelector.css,
-        domOrdinal: elementSelector.domOrdinal,
-        kind: WebInputType.TOTP,
-        url: location.href
-      }
-      await trpc.addTOTPInput.mutate(webInput)
-      if (signal.aborted) return
-      const messageEvent = totpMessage.event
-
-      if (messageEvent?.otpCode) {
-        autofillValueIntoInput(selectedElement, messageEvent?.otpCode)
-        notyf.success(
-          `TOTP WebInput added for selector "${elementSelector.css}"`
-        )
-      }
-    }
-
-    document.addEventListener('click', elementSelected, {
-      capture: true,
-      signal
-    })
-  }
+  pendingTotpFill = message
+  document.addEventListener('click', fillSelectedTotpInput, {
+    capture: true,
+    signal: contentVaultSignal()
+  })
 })
