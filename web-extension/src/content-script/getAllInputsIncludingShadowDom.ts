@@ -241,9 +241,15 @@ export function mainWorldAutofillFunction(
   // narrower: only an explicit, unambiguous current-password field is eligible,
   // and the presence of any new-password field makes the whole form ineligible.
   const passwordInputs = allInputs.filter((input) => input.type === 'password')
-  const hasNewPasswordInput = passwordInputs.some((input) =>
-    input.autocomplete.toLowerCase().split(/\s+/).includes('new-password')
-  )
+  if (
+    allInputs.some(
+      (input) =>
+        (input.type === 'password' || input.type === 'text') &&
+        input.autocomplete.toLowerCase().split(/\s+/).includes('new-password')
+    )
+  ) {
+    return []
+  }
   const currentPasswordInputs = passwordInputs.filter((input) =>
     input.autocomplete.toLowerCase().split(/\s+/).includes('current-password')
   )
@@ -251,7 +257,6 @@ export function mainWorldAutofillFunction(
 
   const currentPasswordInput = currentPasswordInputs[0]
   if (
-    !hasNewPasswordInput &&
     currentPasswordInputs.length === 1 &&
     inputs.includes(currentPasswordInput) &&
     !currentPasswordInput.disabled &&
@@ -262,7 +267,7 @@ export function mainWorldAutofillFunction(
     storedPasswordTarget = currentPasswordInput
   }
 
-  if (passwordInputs.length > 0 && storedPasswordTarget === null) {
+  if (passwordInputs.length > 0 && !storedPasswordTarget) {
     return []
   }
 

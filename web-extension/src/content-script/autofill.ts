@@ -33,7 +33,10 @@ import {
   classifyPasswordForm,
   PasswordFormClassification,
   PasswordFormKind,
-  isPlausibleUsernameInput
+  isNewPasswordInput,
+  isPasswordInput,
+  isPlausibleUsernameInput,
+  resolveFormScope
 } from './classifyPasswordForm'
 import {
   isStoredPasswordAutofillTarget,
@@ -95,10 +98,6 @@ async function fillTotpCode(
   return true
 }
 
-/**
- * triggered when page contains 2 or more useful inputs
- * @param usefulInputs
- */
 export async function handleGeneratedPasswordAutofill(
   password: string,
   options: {
@@ -154,16 +153,13 @@ export async function handleGeneratedPasswordAutofill(
   }
 }
 
-/**
- * Handles pages that ask for a brand new password - signup forms and
- * change-password forms. We never type a password here on our own: filling a
- * "new password" field unprompted is how a user ends up with their password
- * silently changed while editing their profile. Instead we offer the generator
- * and let the click come from the user.
- *
- * @returns true when this page wants a new password, which aborts the rest of autofill
- */
-function handleNewPasswordCase(classification: PasswordFormClassification) {
+const attemptedSignupPasswordInputs = new WeakSet<HTMLInputElement>()
+
+/** Returns true when the form needs a new password, bypassing stored autofill. */
+async function handleNewPasswordCase(
+  classification: PasswordFormClassification,
+  isActive: () => boolean
+) {
   if (
     classification.kind !== PasswordFormKind.SIGNUP &&
     classification.kind !== PasswordFormKind.CHANGE_PASSWORD
@@ -171,7 +167,42 @@ function handleNewPasswordCase(classification: PasswordFormClassification) {
     return false
   }
 
-  const targetInput = classification.newPasswordInputs[0]
+  const { newPasswordInputs, scope } = classification
+  const targetInput = newPasswordInputs[0]
+  if (
+    classification.kind === PasswordFormKind.SIGNUP &&
+    targetInput &&
+    isNewPasswordInput(targetInput)
+  ) {
+    const input = newPasswordInputs.find(isFillableGeneratedPasswordInput)
+    if (
+      !input ||
+      attemptedSignupPasswordInputs.has(input) ||
+      newPasswordInputs.some((field) => field.value !== '')
+    ) {
+      return true
+    }
+
+    attemptedSignupPasswordInputs.add(input)
+    const password = generatePasswordBasedOnUserConfig()
+    const filledInput = await fillGeneratedPasswordIntoInput(input, password, {
+      automaticScope: scope
+    })
+    if (!isActive()) return true
+
+    if (filledInput) {
+      attemptedSignupPasswordInputs.add(filledInput)
+      await handleGeneratedPasswordAutofill(password, {
+        passwordInput: filledInput,
+        showSavePrompt: false
+      })
+    } else {
+      const liveInput = resolveLiveGeneratedPasswordInput(input, scope)
+      if (liveInput?.value === '') renderPasswordGenerator({ input: liveInput })
+    }
+    return true
+  }
+
   if (targetInput) {
     log('offering the password generator for', classification.kind)
     renderPasswordGenerator({ input: targetInput })
@@ -321,25 +352,32 @@ const GENERATED_PASSWORD_IDENTITY_ATTRIBUTES = [
   'placeholder'
 ] as const
 
+const isFillableGeneratedPasswordInput = (input: HTMLInputElement) =>
+  isPasswordInput(input) &&
+  input.isConnected &&
+  !input.matches(':disabled') &&
+  !input.readOnly &&
+  isElementVisibleInViewport(input)
+
 export const resolveLiveGeneratedPasswordInput = (
-  initialInput: HTMLInputElement
+  initialInput: HTMLInputElement,
+  automaticScope?: HTMLElement
 ) => {
-  if (
-    initialInput.type === 'password' &&
-    isElementVisibleInViewport(initialInput)
-  ) {
-    return initialInput
+  const isCandidate = (input: HTMLInputElement) => {
+    if (!isFillableGeneratedPasswordInput(input)) return false
+    if (!automaticScope) return true
+    return (
+      isNewPasswordInput(input) && resolveFormScope(input) === automaticScope
+    )
   }
+  if (isCandidate(initialInput)) return initialInput
 
   const candidates = getAllInputsIncludingShadowDom(document.body).filter(
-    (candidate) =>
-      candidate.type === 'password' &&
-      !candidate.disabled &&
-      !candidate.readOnly &&
-      isElementVisibleInViewport(candidate)
+    isCandidate
   )
   const identityMatch = candidates.find((candidate) =>
     GENERATED_PASSWORD_IDENTITY_ATTRIBUTES.some((attribute) => {
+      if (automaticScope && attribute === 'autocomplete') return false
       const initialValue = initialInput.getAttribute(attribute)
       return (
         Boolean(initialValue) &&
@@ -350,6 +388,7 @@ export const resolveLiveGeneratedPasswordInput = (
   if (identityMatch) {
     return identityMatch
   }
+  if (automaticScope) return null
 
   const classification = classifyPageForAutofill(candidates, document.body)
   return classification.newPasswordInputs[0] ?? null
@@ -363,12 +402,16 @@ export const resolveLiveGeneratedPasswordInput = (
 const fillGeneratedPasswordCompanions = async (
   primary: HTMLInputElement,
   password: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  automatic: boolean
 ) => {
   for (let attempt = 0; attempt < GENERATED_PASSWORD_FILL_ATTEMPTS; attempt++) {
     if (signal.aborted) return
     const pendingCompanions = findGeneratedPasswordCompanions(primary).filter(
-      (companion) => companion.value !== password
+      (companion) =>
+        companion.value !== password &&
+        (!automatic ||
+          (isNewPasswordInput(companion) && companion.value === ''))
     )
     if (pendingCompanions.length === 0) {
       return
@@ -390,13 +433,22 @@ const fillGeneratedPasswordCompanions = async (
  */
 export const fillGeneratedPasswordIntoInput = async (
   initialInput: HTMLInputElement,
-  password: string
+  password: string,
+  { automaticScope }: { automaticScope?: HTMLElement } = {}
 ) => {
   const signal = contentVaultSignal()
   for (let attempt = 0; attempt < GENERATED_PASSWORD_FILL_ATTEMPTS; attempt++) {
     if (signal.aborted) return null
-    const currentInput = resolveLiveGeneratedPasswordInput(initialInput)
-    if (!currentInput) {
+    const currentInput = resolveLiveGeneratedPasswordInput(
+      initialInput,
+      automaticScope
+    )
+    if (
+      !currentInput ||
+      (automaticScope &&
+        currentInput.value !== '' &&
+        currentInput.value !== password)
+    ) {
       return null
     }
 
@@ -404,9 +456,17 @@ export const fillGeneratedPasswordIntoInput = async (
     await wait(0)
     if (signal.aborted) return null
 
-    const verifiedInput = resolveLiveGeneratedPasswordInput(currentInput)
+    const verifiedInput = resolveLiveGeneratedPasswordInput(
+      currentInput,
+      automaticScope
+    )
     if (verifiedInput?.value === password) {
-      await fillGeneratedPasswordCompanions(verifiedInput, password, signal)
+      await fillGeneratedPasswordCompanions(
+        verifiedInput,
+        password,
+        signal,
+        automaticScope !== undefined
+      )
       return signal.aborted ? null : verifiedInput
     }
 
@@ -625,12 +685,16 @@ export const autofill = (
     // autofill, the next form to appear may be a login form
     armInputAddedHandler()
 
-    if (handleNewPasswordCase(classification)) {
-      if (classification.kind === PasswordFormKind.CHANGE_PASSWORD) {
+    if (await handleNewPasswordCase(classification, isActive)) {
+      if (
+        isActive() &&
+        classification.kind === PasswordFormKind.CHANGE_PASSWORD
+      ) {
         offerCredentialPicker(classification)
       }
       return
     }
+    if (!isActive()) return
 
     if (
       classification.kind === PasswordFormKind.UNKNOWN ||
@@ -829,25 +893,20 @@ export const autofill = (
             }
           }
 
-          if (filledElements.size >= 2) {
-            return // we have already filled 2 inputs on this page, we don't need to fill any more
-          }
           log('onInputAddedHandler', inputEl)
 
           // The mutation observer batches all inputs through one trailing
           // debounce. The last event may be a checkbox or helper field even
           // though a password input was added in the same render, so always
           // rescan the live form instead of trusting only `inputEl`.
-          const dynamicPasswordInput = filterUselessInputs(document.body).find(
-            (element) => element.type === 'password'
+          const dynamicClassification = classifyPageForAutofill(
+            filterUselessInputs(document.body)
           )
-          if (dynamicPasswordInput) {
-            const dynamicClassification =
-              classifyPasswordForm(dynamicPasswordInput)
-            if (handleNewPasswordCase(dynamicClassification)) {
-              return
-            }
+          if (await handleNewPasswordCase(dynamicClassification, isActive))
+            return
+          if (!isActive() || filledElements.size >= 2) return
 
+          if (dynamicClassification.currentPasswordInput) {
             if (dynamicClassification.kind === PasswordFormKind.LOGIN) {
               await searchInputsAndAutofill(
                 document.body,

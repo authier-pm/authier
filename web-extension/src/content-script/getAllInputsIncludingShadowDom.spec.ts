@@ -109,18 +109,19 @@ describe('main-world autofill fallback', () => {
     expect(inputById('password').value).toBe('')
   })
 
-  it('abstains from signup fields', () => {
-    document.body.innerHTML = `<form>
+  it.each(['password', 'text'])(
+    'abstains from signup fields of type %s',
+    (type) => {
+      document.body.innerHTML = `<form>
       <input id="user" autocomplete="username" />
-      <input id="password" type="password" autocomplete="new-password" />
-      <input id="confirmation" type="password" autocomplete="new-password" />
+      <input id="password" type="${type}" autocomplete="new-password" />
     </form>`
 
-    expect(mainWorldAutofillFunction(credentials())).toEqual([])
-    expect(inputById('user').value).toBe('')
-    expect(inputById('password').value).toBe('')
-    expect(inputById('confirmation').value).toBe('')
-  })
+      expect(mainWorldAutofillFunction(credentials())).toEqual([])
+      expect(inputById('user').value).toBe('')
+      expect(inputById('password').value).toBe('')
+    }
+  )
 
   it('abstains from change-password forms', () => {
     document.body.innerHTML = `<form>

@@ -1,5 +1,7 @@
 import debug from 'debug'
 import { isLikelyOtpField } from './findOtpInputs'
+import { getAllInputsIncludingShadowDom } from './getAllInputsIncludingShadowDom'
+import { isElementVisibleInViewport } from './isElementInViewport'
 
 const log = debug('au:classifyPasswordForm')
 
@@ -101,13 +103,17 @@ const getAutocomplete = (el: HTMLInputElement) =>
   (el.getAttribute('autocomplete') ?? '').toLowerCase()
 
 export const isNewPasswordInput = (el: HTMLInputElement) =>
-  getAutocomplete(el).includes('new-password')
+  (el.type === 'password' || el.type === 'text') &&
+  getAutocomplete(el).split(/\s+/).includes('new-password')
+
+export const isPasswordInput = (el: HTMLInputElement) =>
+  el.type === 'password' || isNewPasswordInput(el)
 
 export const isCurrentPasswordInput = (el: HTMLInputElement) =>
   getAutocomplete(el).includes('current-password')
 
 export const isPlausibleUsernameInput = (el: HTMLInputElement) => {
-  if (USERNAME_CAPABLE_TYPES.includes(el.type) === false) {
+  if (!USERNAME_CAPABLE_TYPES.includes(el.type) || isNewPasswordInput(el)) {
     return false
   }
   if (el.readOnly || el.disabled) {
@@ -165,9 +171,12 @@ export const resolveFormScope = (
 }
 
 const getScopedInputs = (scope: HTMLElement): HTMLInputElement[] => {
-  const inScope = Array.from(
-    scope.querySelectorAll('input')
-  ) as HTMLInputElement[]
+  const inScope =
+    scope instanceof HTMLFormElement
+      ? Array.from(scope.elements).filter(
+          (el): el is HTMLInputElement => el instanceof HTMLInputElement
+        )
+      : getAllInputsIncludingShadowDom(scope)
   return inScope.filter((el) => el.type !== 'hidden')
 }
 
@@ -235,13 +244,11 @@ export const classifyPasswordForm = (
 ): PasswordFormClassification => {
   const scope = resolveFormScope(passwordInput)
   const scopedInputs = getScopedInputs(scope)
-  const passwordInputs = scopedInputs.filter((el) => el.type === 'password')
+  const passwordInputs = scopedInputs.filter(isPasswordInput)
 
   const newPasswordInputs = passwordInputs.filter(isNewPasswordInput)
   const currentPasswordInputs = passwordInputs.filter(isCurrentPasswordInput)
-  const usernameCandidates = scopedInputs.filter(
-    (el) => el.type !== 'password' && isPlausibleUsernameInput(el)
-  )
+  const usernameCandidates = scopedInputs.filter(isPlausibleUsernameInput)
   const usernameInput =
     usernameCandidates.find(looksLikeUsernameField) ??
     usernameCandidates[0] ??
@@ -264,6 +271,16 @@ export const classifyPasswordForm = (
         ...base,
         currentPasswordInput: currentPasswordInputs[0],
         signals: ['tier1:new-password+current-password']
+      })
+    }
+    if (
+      hasLogoutHref() ||
+      (isEnglishPage() &&
+        CHANGE_PASSWORD_HEADING_RE.test(getScopeHeadingText(scope)))
+    ) {
+      return buildClassification(PasswordFormKind.CHANGE_PASSWORD, 'high', {
+        ...base,
+        signals: ['tier1:new-password-on-account-page']
       })
     }
     return buildClassification(PasswordFormKind.SIGNUP, 'high', {
@@ -417,7 +434,11 @@ export const classifyPageForAutofill = (
   usefulInputs: HTMLInputElement[],
   scopeFallback: HTMLElement = document.body
 ): PasswordFormClassification => {
-  const passwordInput = usefulInputs.find((el) => el.type === 'password')
+  const passwordInput =
+    usefulInputs.find(isPasswordInput) ??
+    getAllInputsIncludingShadowDom(scopeFallback).find(
+      (input) => isNewPasswordInput(input) && isElementVisibleInViewport(input)
+    )
 
   if (passwordInput) {
     return classifyPasswordForm(passwordInput)

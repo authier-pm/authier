@@ -57,6 +57,7 @@ vi.mock('./contentScript', () => ({
 // jsdom does no layout, so every element would read as invisible
 vi.mock('./isElementInViewport', () => ({
   isElementVisibleInViewport,
+  isElementRendered: (element: HTMLElement) => element.isConnected,
   isElementInViewport: () => true,
   isHidden: () => false
 }))
@@ -461,6 +462,22 @@ describe('autofill on a change-password page', () => {
     expect(renderSaveCredentialsForm).not.toHaveBeenCalled()
   })
 
+  it('requires a generator click when the settings form only asks for a new password', async () => {
+    setPage(
+      `<h2>Change password</h2>
+      <form><input id="new" type="text" autocomplete="new-password" /></form>`,
+      { url: '/settings/security' }
+    )
+
+    const stop = await runAutofill()
+
+    expect(inputById('new').value).toBe('')
+    expect(renderPasswordGenerator).toHaveBeenCalledWith({
+      input: inputById('new')
+    })
+    stop()
+  })
+
   it('ignores a stored DOM path pointing at a new-password field', async () => {
     setPage(CHANGE_PASSWORD_FORM, { url: '/settings/security' })
 
@@ -531,7 +548,7 @@ describe('autofill on a signup page', () => {
     }
   )
 
-  it('offers the generator and types nothing', async () => {
+  it('generates one password for both explicitly marked signup fields', async () => {
     setPage(
       `<form>
         <input id="user" type="email" autocomplete="username" />
@@ -541,14 +558,58 @@ describe('autofill on a signup page', () => {
       { url: '/join' }
     )
 
-    await runAutofill()
+    const stop = await runAutofill()
+    const password = inputById('pw').value
 
-    expect(renderPasswordGenerator).toHaveBeenCalledWith({
-      input: inputById('pw')
-    })
-    expect(inputById('pw').value).toBe('')
-    expect(inputById('pw2').value).toBe('')
+    expect(password).toHaveLength(12)
+    expect(inputById('pw2').value).toBe(password)
     expect(inputById('user').value).toBe('')
+    expect(renderPasswordGenerator).not.toHaveBeenCalled()
+    expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+      kind: 'appendGeneratedPasswordHistory',
+      entry: expect.objectContaining({ password })
+    })
+    stop()
+  })
+
+  it.each(['value="existing-draft"', 'readonly', 'disabled'])(
+    'leaves a signup password field with %s alone',
+    async (attribute) => {
+      setPage(
+        `<form>
+          <input id="user" autocomplete="email" />
+          <input id="pw" type="text" autocomplete="new-password" ${attribute} />
+        </form>`,
+        { url: '/signup' }
+      )
+      const initialValue = inputById('pw').value
+      const stop = await runAutofill()
+
+      expect(inputById('pw').value).toBe(initialValue)
+      expect(inputById('user').value).toBe('')
+      expect(renderPasswordGenerator).not.toHaveBeenCalled()
+      stop()
+    }
+  )
+
+  it('does not refill an automatically filled field that the user clears', async () => {
+    setPage(
+      '<form><input id="pw" type="text" autocomplete="new-password" /></form>',
+      {
+        url: '/signup'
+      }
+    )
+    const stop = await runAutofill()
+    const input = inputById('pw')
+    expect(input.value).toHaveLength(12)
+
+    input.value = ''
+    const { bodyInputChangeEmitter } = await import('./domMutationObserver')
+    bodyInputChangeEmitter.emit('inputAdded', input)
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(input.value).toBe('')
+    stop()
   })
 })
 
@@ -613,16 +674,15 @@ describe('autofill on an unclassifiable page', () => {
     const { bodyInputChangeEmitter } = await import('./domMutationObserver')
     document.body.innerHTML = `<form>
       <input type="email" autocomplete="username" />
-      <input id="newpw" type="password" autocomplete="new-password" />
+      <input id="newpw" type="text" autocomplete="section-signup new-password" />
       <input id="newpw2" type="password" autocomplete="new-password" />
     </form>`
     bodyInputChangeEmitter.emit('inputAdded', inputById('newpw'))
     await vi.advanceTimersByTimeAsync(600)
 
-    expect(renderPasswordGenerator).toHaveBeenCalledWith({
-      input: inputById('newpw')
-    })
-    expect(inputById('newpw').value).toBe('')
+    expect(renderPasswordGenerator).not.toHaveBeenCalled()
+    expect(inputById('newpw').value).toHaveLength(12)
+    expect(inputById('newpw2').value).toBe(inputById('newpw').value)
   })
 
   it('gives up on a non-english page with no autocomplete attributes', async () => {

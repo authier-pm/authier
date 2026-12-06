@@ -23,6 +23,7 @@ import {
   IDecryptedSecrets
 } from './autofill'
 import { fillSingleOtpInput } from './fillOtpInputs'
+import { isPasswordInput } from './classifyPasswordForm'
 import {
   recordInputs,
   contentScriptRender,
@@ -74,7 +75,7 @@ export interface IInitStateRes {
 // TODO spec
 export function getWebInputKind(targetElement: HTMLInputElement): WebInputType {
   return (
-    (targetElement.type === 'password'
+    (isPasswordInput(targetElement)
       ? WebInputType.PASSWORD
       : inputKindMap[targetElement.autocomplete]) ??
     WebInputType.USERNAME_OR_EMAIL
@@ -194,7 +195,7 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
 
   const onInputRemoved = (input: HTMLInputElement) => {
     // handle case when password input is removed from DOM by javascript
-    if (input.type === 'password' && domRecorder.hasInput(input)) {
+    if (isPasswordInput(input) && domRecorder.hasInput(input)) {
       onSubmit(input)
     }
   }
@@ -230,7 +231,7 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
     }
     const targetElement = ev.target as HTMLInputElement
 
-    if (captureInputValue(targetElement) && targetElement.type === 'password') {
+    if (captureInputValue(targetElement) && isPasswordInput(targetElement)) {
       const form = targetElement.form
 
       if (form) {

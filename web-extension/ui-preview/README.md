@@ -152,6 +152,11 @@ inside the form. Its browser test verifies that the classifier receives a compac
 excerpt under 16,000 bytes of JSON-escaped HTML, preserves the password fields and
 captions, and captures `docs/screenshots/kostkohratky-large-form-generator.png`.
 
+The `tiktok-signup` scenario uses the text input with `autocomplete="new-password"`
+found on TikTok Ads signup. Run `pnpm playwright:ui-preview tiktokSignup.spec.ts`
+to verify Authier fills a generated password on load and capture
+`docs/screenshots/tiktok-signup-autofill.png`.
+
 Run it from `web-extension`:
 
 ```sh

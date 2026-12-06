@@ -95,7 +95,7 @@ export const startBodyInputChangeObserver = () => {
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ['style', 'class'],
+    attributeFilter: ['style', 'class', 'autocomplete', 'type'],
     characterData: true
   })
 
