@@ -20,9 +20,16 @@ import {
   filledElements,
   inputTypesFilledForThisPage,
   markTotpFilled,
+  resolveLiveGeneratedPasswordInput,
   IDecryptedSecrets
 } from './autofill'
 import { fillSingleOtpInput } from './fillOtpInputs'
+import {
+  classifyPasswordForm,
+  isNewPasswordInput,
+  isPasswordInput,
+  resolveFormScope
+} from './classifyPasswordForm'
 import {
   recordInputs,
   contentScriptRender,
@@ -40,7 +47,11 @@ import { WebInputsArrayClientSide } from '../background/WebInputForAutofill'
 import { isAutofillPagePauseRefreshMessage } from '../background/autofillPagePause'
 import { removeLoginCredOption } from './renderLoginCredOption'
 import { startVerificationCodePicker } from './renderVerificationCodePicker'
-import { removeSaveCredentialsForm } from './renderSaveCredentialsForm'
+import {
+  loginPrompt,
+  removeSaveCredentialsForm,
+  renderSaveCredentialsForm
+} from './renderSaveCredentialsForm'
 import { removePasswordGenerator } from './renderPasswordGenerator'
 import { removeItemPopup } from './renderItemPopup'
 import { isVaultLockMessage } from '../util/vaultLockMessage'
@@ -56,6 +67,8 @@ const inputKindMap = {
   email: WebInputType.EMAIL,
   username: WebInputType.USERNAME
 }
+const SIGNUP_BUTTON_TEXT_RE =
+  /\b(sign[ -]?up|register|create (?:an )?account)\b/i
 
 export interface Coords {
   x: number
@@ -74,7 +87,7 @@ export interface IInitStateRes {
 // TODO spec
 export function getWebInputKind(targetElement: HTMLInputElement): WebInputType {
   return (
-    (targetElement.type === 'password'
+    (isPasswordInput(targetElement)
       ? WebInputType.PASSWORD
       : inputKindMap[targetElement.autocomplete]) ??
     WebInputType.USERNAME_OR_EMAIL
@@ -179,8 +192,6 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
       ? startVerificationCodePicker(autofillEventsDispatched)
       : () => undefined
 
-  const stopAutofillListener = autofill(stateInitRes)
-
   const onSubmit = (element: HTMLInputElement | HTMLFormElement) => {
     if (signal.aborted) return
     domRecorder.addInputEvent({
@@ -192,9 +203,102 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
     showSavePromptIfAppropriate(secretsForHost)
   }
 
+  const onGeneratedPasswordFilled = (passwordInput: HTMLInputElement) => {
+    const scope = resolveFormScope(passwordInput)
+    let offeredCredentials:
+      | { username: string | null; password: string }
+      | undefined
+    let signupPrompt: HTMLDivElement | null = null
+
+    const offerSave = (changedInput?: EventTarget | null) => {
+      if (signal.aborted) return
+      const liveInput = passwordInput.isConnected
+        ? passwordInput
+        : resolveLiveGeneratedPasswordInput(passwordInput, scope)
+      if (
+        !liveInput ||
+        !isNewPasswordInput(liveInput) ||
+        resolveFormScope(liveInput) !== scope
+      )
+        return
+
+      const { usernameInput } = classifyPasswordForm(liveInput)
+      if (
+        changedInput &&
+        changedInput !== usernameInput &&
+        !(changedInput === liveInput && offeredCredentials)
+      )
+        return
+
+      if (!liveInput.value || (usernameInput && !usernameInput.value.trim())) {
+        if (signupPrompt && signupPrompt === loginPrompt) {
+          removeSaveCredentialsForm()
+          void trpc.hideLoginCredentialsModal.mutate()
+        }
+        offeredCredentials = undefined
+        signupPrompt = null
+        return
+      }
+
+      if (usernameInput) captureInputValue(usernameInput)
+      captureInputValue(liveInput)
+
+      const username =
+        usernameInput?.value.trim() || domRecorder.getUsername() || null
+      const password = liveInput.value
+      if (
+        offeredCredentials?.username === username &&
+        offeredCredentials.password === password
+      )
+        return
+      offeredCredentials = { username, password }
+      void renderSaveCredentialsForm(username, password, domRecorder.toJSON())
+      signupPrompt = loginPrompt
+    }
+
+    // Let users save once they commit their username, before a native form can
+    // navigate away. Submit and scripted signup buttons also offer the save.
+    scope.addEventListener(
+      'change',
+      (event) => {
+        if (event.isTrusted) offerSave(event.target)
+      },
+      { signal }
+    )
+    scope.addEventListener('submit', () => offerSave(), {
+      capture: true,
+      signal
+    })
+    scope.addEventListener(
+      'click',
+      (event) => {
+        if (!(event.target instanceof Element)) return
+        const button = event.target.closest(
+          'button[type="button"], [role="button"]'
+        )
+        const label =
+          button?.getAttribute('aria-label') ?? button?.textContent ?? ''
+        if (SIGNUP_BUTTON_TEXT_RE.test(label)) offerSave()
+      },
+      { capture: true, signal }
+    )
+    scope.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+          offerSave()
+        }
+      },
+      { capture: true, signal }
+    )
+  }
+
+  const autofillOptions = { onGeneratedPasswordFilled }
+  const stopAutofillListener = autofill(stateInitRes, autofillOptions)
+
   const onInputRemoved = (input: HTMLInputElement) => {
     // handle case when password input is removed from DOM by javascript
-    if (input.type === 'password' && domRecorder.hasInput(input)) {
+    if (isPasswordInput(input) && domRecorder.hasInput(input)) {
       onSubmit(input)
     }
   }
@@ -207,7 +311,7 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
       !domRecorder.hasInput(input) &&
       stateInitRes
     ) {
-      debouncedAutofill(stateInitRes)
+      debouncedAutofill(stateInitRes, autofillOptions)
     }
   }
 
@@ -230,7 +334,7 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
     }
     const targetElement = ev.target as HTMLInputElement
 
-    if (captureInputValue(targetElement) && targetElement.type === 'password') {
+    if (captureInputValue(targetElement) && isPasswordInput(targetElement)) {
       const form = targetElement.form
 
       if (form) {

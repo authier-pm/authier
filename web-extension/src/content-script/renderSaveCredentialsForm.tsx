@@ -3,6 +3,7 @@ import { render } from 'preact'
 import { PromptPassword } from './components/PromptPassword'
 import { trpc } from './connectTRPC'
 import { contentVaultSignal } from './contentVaultSession'
+import type { ICapturedInput } from '../background/chromeRuntimeListener'
 import {
   getSingleVisibleEmailFromPage,
   getUsernameFromCapturedInputs
@@ -20,10 +21,13 @@ export const removeSaveCredentialsForm = () => {
 
 export async function renderSaveCredentialsForm(
   username: string | null,
-  password: string
+  password: string,
+  capturedInputEvents?: ICapturedInput[]
 ) {
   const signal = contentVaultSignal()
-  const inputEvents = await trpc.getCapturedInputEvents.query()
+  const inputEvents = capturedInputEvents
+    ? { capturedInputEvents, inputsUrl: document.documentURI }
+    : await trpc.getCapturedInputEvents.query()
   if (signal.aborted) return
   const resolvedUsername =
     username ??

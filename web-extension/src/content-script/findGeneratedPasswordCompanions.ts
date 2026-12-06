@@ -1,16 +1,14 @@
 import {
   isCurrentPasswordInput,
-  isNewPasswordInput
+  isNewPasswordInput,
+  isPasswordInput
 } from './classifyPasswordForm'
 import { getAllInputsIncludingShadowDom } from './getAllInputsIncludingShadowDom'
 import { isElementRendered } from './isElementInViewport'
 
-const isPasswordLikeInput = (el: HTMLInputElement) =>
-  el.type === 'password' || isNewPasswordInput(el)
-
 const isFillableCompanion = (el: HTMLInputElement) =>
-  isPasswordLikeInput(el) &&
-  !el.disabled &&
+  isPasswordInput(el) &&
+  !el.matches(':disabled') &&
   !el.readOnly &&
   !isCurrentPasswordInput(el) &&
   isElementRendered(el)

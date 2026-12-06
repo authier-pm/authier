@@ -33,7 +33,10 @@ import {
   classifyPasswordForm,
   PasswordFormClassification,
   PasswordFormKind,
-  isPlausibleUsernameInput
+  isNewPasswordInput,
+  isPasswordInput,
+  isPlausibleUsernameInput,
+  resolveFormScope
 } from './classifyPasswordForm'
 import {
   isStoredPasswordAutofillTarget,
@@ -95,10 +98,6 @@ async function fillTotpCode(
   return true
 }
 
-/**
- * triggered when page contains 2 or more useful inputs
- * @param usefulInputs
- */
 export async function handleGeneratedPasswordAutofill(
   password: string,
   options: {
@@ -154,16 +153,14 @@ export async function handleGeneratedPasswordAutofill(
   }
 }
 
-/**
- * Handles pages that ask for a brand new password - signup forms and
- * change-password forms. We never type a password here on our own: filling a
- * "new password" field unprompted is how a user ends up with their password
- * silently changed while editing their profile. Instead we offer the generator
- * and let the click come from the user.
- *
- * @returns true when this page wants a new password, which aborts the rest of autofill
- */
-function handleNewPasswordCase(classification: PasswordFormClassification) {
+const attemptedSignupPasswordInputs = new WeakSet<HTMLInputElement>()
+
+/** Returns true when the form needs a new password, bypassing stored autofill. */
+async function handleNewPasswordCase(
+  classification: PasswordFormClassification,
+  isActive: () => boolean,
+  onGeneratedPasswordFilled?: (input: HTMLInputElement) => void
+) {
   if (
     classification.kind !== PasswordFormKind.SIGNUP &&
     classification.kind !== PasswordFormKind.CHANGE_PASSWORD
@@ -171,7 +168,43 @@ function handleNewPasswordCase(classification: PasswordFormClassification) {
     return false
   }
 
-  const targetInput = classification.newPasswordInputs[0]
+  const { newPasswordInputs, scope } = classification
+  const targetInput = newPasswordInputs[0]
+  if (
+    classification.kind === PasswordFormKind.SIGNUP &&
+    targetInput &&
+    isNewPasswordInput(targetInput)
+  ) {
+    const input = newPasswordInputs.find(isFillableGeneratedPasswordInput)
+    if (
+      !input ||
+      attemptedSignupPasswordInputs.has(input) ||
+      newPasswordInputs.some((field) => field.value !== '')
+    ) {
+      return true
+    }
+
+    attemptedSignupPasswordInputs.add(input)
+    const password = generatePasswordBasedOnUserConfig()
+    const filledInput = await fillGeneratedPasswordIntoInput(input, password, {
+      automaticScope: scope
+    })
+    if (!isActive()) return true
+
+    if (filledInput) {
+      attemptedSignupPasswordInputs.add(filledInput)
+      onGeneratedPasswordFilled?.(filledInput)
+      await handleGeneratedPasswordAutofill(password, {
+        passwordInput: filledInput,
+        showSavePrompt: !onGeneratedPasswordFilled
+      })
+    } else {
+      const liveInput = resolveLiveGeneratedPasswordInput(input, scope)
+      if (liveInput?.value === '') renderPasswordGenerator({ input: liveInput })
+    }
+    return true
+  }
+
   if (targetInput) {
     log('offering the password generator for', classification.kind)
     renderPasswordGenerator({ input: targetInput })
@@ -180,7 +213,11 @@ function handleNewPasswordCase(classification: PasswordFormClassification) {
   return true
 }
 
-function imitateKeyInput(el: HTMLInputElement, input: string) {
+function imitateKeyInput(
+  el: HTMLInputElement,
+  input: string,
+  replaceValue = false
+) {
   const setNativeInputValue = (
     targetEl: HTMLInputElement,
     nextValue: string
@@ -198,17 +235,14 @@ function imitateKeyInput(el: HTMLInputElement, input: string) {
     targetEl.value = nextValue
   }
 
-  const dispatchTextInputEvent = (
-    targetEl: HTMLInputElement,
-    key: string | null
-  ) => {
+  const dispatchTextInputEvent = (targetEl: HTMLInputElement, data: string) => {
     if (typeof InputEvent !== 'undefined') {
       const event = new InputEvent('input', {
         bubbles: true,
         cancelable: true,
         composed: true,
-        data: key,
-        inputType: key ? 'insertText' : 'insertReplacementText'
+        data,
+        inputType: replaceValue ? 'insertReplacementText' : 'insertText'
       })
       autofillEventsDispatched.add(event)
       targetEl.dispatchEvent(event)
@@ -225,49 +259,37 @@ function imitateKeyInput(el: HTMLInputElement, input: string) {
       return
     }
 
-    if (el.value !== '') {
-      el.value = '' // reset if there is already some value
-    }
     const dispatchAutofillEvent = (ev) => {
       autofillEventsDispatched.add(ev)
       el.dispatchEvent(ev)
     }
-    // dispatch focus event
+    const dispatchValueChange = (nextValue: string, data: string) => {
+      setNativeInputValue(el, nextValue)
+      // Input comes first so React's value tracker sees the change.
+      dispatchTextInputEvent(el, data)
+      dispatchAutofillEvent(new Event('change', { bubbles: true }))
+    }
 
-    for (let i = 0; i < input.length; i++) {
-      const key = input[i]
-      const keyboardEventInit = {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-
-        key: key,
-        keyCode: key.charCodeAt(0),
-        location: 0
+    if (replaceValue) {
+      // A controlled form can replace the node during the first input event.
+      // Give that event the complete value so the replacement can retain it.
+      dispatchValueChange(input, input)
+    } else {
+      if (el.value !== '') el.value = ''
+      for (const key of input) {
+        const keyboardEventInit = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          key,
+          keyCode: key.charCodeAt(0),
+          location: 0
+        }
+        dispatchAutofillEvent(new KeyboardEvent('keydown', keyboardEventInit))
+        dispatchAutofillEvent(new KeyboardEvent('keypress', keyboardEventInit))
+        dispatchAutofillEvent(new KeyboardEvent('keyup', keyboardEventInit))
+        dispatchValueChange(`${el.value}${key}`, key)
       }
-      const keyDown = new KeyboardEvent('keydown', keyboardEventInit)
-
-      dispatchAutofillEvent(keyDown)
-
-      const keyPress = new KeyboardEvent('keypress', keyboardEventInit)
-
-      dispatchAutofillEvent(keyPress)
-
-      const keyUp = new KeyboardEvent('keyup', keyboardEventInit)
-
-      dispatchAutofillEvent(keyUp)
-      setNativeInputValue(el, `${el.value}${key}`)
-
-      /**
-       * input before change, the order a real browser uses. The other way round
-       * the change event consumes React's value-tracker delta, so the InputEvent
-       * that follows is a no-op and handlers reading inputType see nothing.
-       */
-      dispatchTextInputEvent(el, key)
-
-      const change = new Event('change', { bubbles: true })
-      dispatchAutofillEvent(change)
-      // await sleep(2) // this is to make it a bit more realistic
     }
 
     // blur does not bubble, and React maps onBlur from focusout - dispatch both
@@ -281,7 +303,8 @@ function imitateKeyInput(el: HTMLInputElement, input: string) {
 
 export const autofillValueIntoInput = (
   element: HTMLInputElement,
-  value: string
+  value: string,
+  { replaceValue = false }: { replaceValue?: boolean } = {}
 ) => {
   log('autofillValueIntoInput:', element)
 
@@ -306,7 +329,7 @@ export const autofillValueIntoInput = (
     return null // could be dangerous to autofill into a hidden element-if the website got hacked, someone could be using this: https://websecurity.dev/password-managers/autofill/
   }
 
-  imitateKeyInput(element, value)
+  imitateKeyInput(element, value, replaceValue)
   filledElements.add(element)
 
   return element
@@ -321,25 +344,32 @@ const GENERATED_PASSWORD_IDENTITY_ATTRIBUTES = [
   'placeholder'
 ] as const
 
+const isFillableGeneratedPasswordInput = (input: HTMLInputElement) =>
+  isPasswordInput(input) &&
+  input.isConnected &&
+  !input.matches(':disabled') &&
+  !input.readOnly &&
+  isElementVisibleInViewport(input)
+
 export const resolveLiveGeneratedPasswordInput = (
-  initialInput: HTMLInputElement
+  initialInput: HTMLInputElement,
+  automaticScope?: HTMLElement
 ) => {
-  if (
-    initialInput.type === 'password' &&
-    isElementVisibleInViewport(initialInput)
-  ) {
-    return initialInput
+  const isCandidate = (input: HTMLInputElement) => {
+    if (!isFillableGeneratedPasswordInput(input)) return false
+    if (!automaticScope) return true
+    return (
+      isNewPasswordInput(input) && resolveFormScope(input) === automaticScope
+    )
   }
+  if (isCandidate(initialInput)) return initialInput
 
   const candidates = getAllInputsIncludingShadowDom(document.body).filter(
-    (candidate) =>
-      candidate.type === 'password' &&
-      !candidate.disabled &&
-      !candidate.readOnly &&
-      isElementVisibleInViewport(candidate)
+    isCandidate
   )
   const identityMatch = candidates.find((candidate) =>
     GENERATED_PASSWORD_IDENTITY_ATTRIBUTES.some((attribute) => {
+      if (automaticScope && attribute === 'autocomplete') return false
       const initialValue = initialInput.getAttribute(attribute)
       return (
         Boolean(initialValue) &&
@@ -350,6 +380,7 @@ export const resolveLiveGeneratedPasswordInput = (
   if (identityMatch) {
     return identityMatch
   }
+  if (automaticScope) return null
 
   const classification = classifyPageForAutofill(candidates, document.body)
   return classification.newPasswordInputs[0] ?? null
@@ -363,19 +394,23 @@ export const resolveLiveGeneratedPasswordInput = (
 const fillGeneratedPasswordCompanions = async (
   primary: HTMLInputElement,
   password: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  automatic: boolean
 ) => {
   for (let attempt = 0; attempt < GENERATED_PASSWORD_FILL_ATTEMPTS; attempt++) {
     if (signal.aborted) return
     const pendingCompanions = findGeneratedPasswordCompanions(primary).filter(
-      (companion) => companion.value !== password
+      (companion) =>
+        companion.value !== password &&
+        (!automatic ||
+          (isNewPasswordInput(companion) && companion.value === ''))
     )
     if (pendingCompanions.length === 0) {
       return
     }
 
     for (const companion of pendingCompanions) {
-      imitateKeyInput(companion, password)
+      imitateKeyInput(companion, password, automatic)
       filledElements.add(companion)
     }
     await wait(0)
@@ -390,23 +425,42 @@ const fillGeneratedPasswordCompanions = async (
  */
 export const fillGeneratedPasswordIntoInput = async (
   initialInput: HTMLInputElement,
-  password: string
+  password: string,
+  { automaticScope }: { automaticScope?: HTMLElement } = {}
 ) => {
   const signal = contentVaultSignal()
   for (let attempt = 0; attempt < GENERATED_PASSWORD_FILL_ATTEMPTS; attempt++) {
     if (signal.aborted) return null
-    const currentInput = resolveLiveGeneratedPasswordInput(initialInput)
-    if (!currentInput) {
+    const currentInput = resolveLiveGeneratedPasswordInput(
+      initialInput,
+      automaticScope
+    )
+    if (
+      !currentInput ||
+      (automaticScope &&
+        currentInput.value !== '' &&
+        currentInput.value !== password)
+    ) {
       return null
     }
 
-    autofillValueIntoInput(currentInput, password)
+    autofillValueIntoInput(currentInput, password, {
+      replaceValue: automaticScope !== undefined
+    })
     await wait(0)
     if (signal.aborted) return null
 
-    const verifiedInput = resolveLiveGeneratedPasswordInput(currentInput)
+    const verifiedInput = resolveLiveGeneratedPasswordInput(
+      currentInput,
+      automaticScope
+    )
     if (verifiedInput?.value === password) {
-      await fillGeneratedPasswordCompanions(verifiedInput, password, signal)
+      await fillGeneratedPasswordCompanions(
+        verifiedInput,
+        password,
+        signal,
+        automaticScope !== undefined
+      )
       return signal.aborted ? null : verifiedInput
     }
 
@@ -489,7 +543,13 @@ export const resetAutofillStateForThisPage = () => {
 
 export const autofill = (
   initState: IInitStateRes,
-  { userInitiated = false }: { userInitiated?: boolean } = {}
+  {
+    userInitiated = false,
+    onGeneratedPasswordFilled
+  }: {
+    userInitiated?: boolean
+    onGeneratedPasswordFilled?: (input: HTMLInputElement) => void
+  } = {}
 ) => {
   let stopped = false
   const signal = contentVaultSignal()
@@ -625,12 +685,22 @@ export const autofill = (
     // autofill, the next form to appear may be a login form
     armInputAddedHandler()
 
-    if (handleNewPasswordCase(classification)) {
-      if (classification.kind === PasswordFormKind.CHANGE_PASSWORD) {
+    if (
+      await handleNewPasswordCase(
+        classification,
+        isActive,
+        onGeneratedPasswordFilled
+      )
+    ) {
+      if (
+        isActive() &&
+        classification.kind === PasswordFormKind.CHANGE_PASSWORD
+      ) {
         offerCredentialPicker(classification)
       }
       return
     }
+    if (!isActive()) return
 
     if (
       classification.kind === PasswordFormKind.UNKNOWN ||
@@ -829,25 +899,26 @@ export const autofill = (
             }
           }
 
-          if (filledElements.size >= 2) {
-            return // we have already filled 2 inputs on this page, we don't need to fill any more
-          }
           log('onInputAddedHandler', inputEl)
 
           // The mutation observer batches all inputs through one trailing
           // debounce. The last event may be a checkbox or helper field even
           // though a password input was added in the same render, so always
           // rescan the live form instead of trusting only `inputEl`.
-          const dynamicPasswordInput = filterUselessInputs(document.body).find(
-            (element) => element.type === 'password'
+          const dynamicClassification = classifyPageForAutofill(
+            filterUselessInputs(document.body)
           )
-          if (dynamicPasswordInput) {
-            const dynamicClassification =
-              classifyPasswordForm(dynamicPasswordInput)
-            if (handleNewPasswordCase(dynamicClassification)) {
-              return
-            }
+          if (
+            await handleNewPasswordCase(
+              dynamicClassification,
+              isActive,
+              onGeneratedPasswordFilled
+            )
+          )
+            return
+          if (!isActive() || filledElements.size >= 2) return
 
+          if (dynamicClassification.currentPasswordInput) {
             if (dynamicClassification.kind === PasswordFormKind.LOGIN) {
               await searchInputsAndAutofill(
                 document.body,

@@ -9,8 +9,9 @@ import {
   type PasswordFormSnapshot
 } from '@shared/passwordFormClassification'
 import * as passwordFormClassification from './resolvePasswordFormClassification'
-import { autofill } from './autofill'
+import { autofill, resetAutofillStateForThisPage } from './autofill'
 import { invalidateContentVaultSession } from './contentVaultSession'
+import { bodyInputChangeEmitter } from './domMutationObserver'
 import { fillOtpInputs } from './fillOtpInputs'
 
 const {
@@ -57,6 +58,7 @@ vi.mock('./contentScript', () => ({
 // jsdom does no layout, so every element would read as invisible
 vi.mock('./isElementInViewport', () => ({
   isElementVisibleInViewport,
+  isElementRendered: (element: HTMLElement) => element.isConnected,
   isElementInViewport: () => true,
   isHidden: () => false
 }))
@@ -117,9 +119,6 @@ const runAutofill = async (
   state = initState(),
   { userInitiated = false } = {}
 ) => {
-  const { autofill, resetAutofillStateForThisPage, debouncedAutofill } =
-    await import('./autofill')
-  void debouncedAutofill
   resetAutofillStateForThisPage()
 
   const teardown = autofill(state, { userInitiated })
@@ -296,7 +295,6 @@ describe('autofill on a login page', () => {
         <input id="show-pw" type="checkbox" />
       </form>`
     )
-    const { bodyInputChangeEmitter } = await import('./domMutationObserver')
     bodyInputChangeEmitter.emit('inputAdded', inputById('pw'))
     // The observer debounces a batch to its last input, which need not be the
     // password field itself.
@@ -324,7 +322,6 @@ describe('autofill on a login page', () => {
         'beforeend',
         `<input id="replacement-pw" type="password" autocomplete="current-password" />`
       )
-    const { bodyInputChangeEmitter } = await import('./domMutationObserver')
     bodyInputChangeEmitter.emit('inputAdded', inputById('replacement-pw'))
     await vi.advanceTimersByTimeAsync(600)
 
@@ -344,7 +341,6 @@ describe('autofill on a login page', () => {
     expect(inputById('pw').value).toBe('')
 
     isElementVisibleInViewport.mockReturnValue(true)
-    const { bodyInputChangeEmitter } = await import('./domMutationObserver')
     bodyInputChangeEmitter.emit('inputAdded', inputById('pw'))
     await vi.advanceTimersByTimeAsync(600)
 
@@ -461,6 +457,47 @@ describe('autofill on a change-password page', () => {
     expect(renderSaveCredentialsForm).not.toHaveBeenCalled()
   })
 
+  it('requires a generator click when the settings form only asks for a new password', async () => {
+    setPage(
+      `<h2>Change password</h2>
+      <form><input id="new" type="text" autocomplete="new-password" /></form>`,
+      { url: '/settings/security' }
+    )
+
+    const stop = await runAutofill()
+
+    expect(inputById('new').value).toBe('')
+    expect(renderPasswordGenerator).toHaveBeenCalledWith({
+      input: inputById('new')
+    })
+    stop()
+  })
+
+  it.each([
+    ['/settings/security', 'cs', '<h2>Zabezpečení</h2>', 'Uložit'],
+    ['/dashboard', 'en', '<button type="button">Log out</button>', 'Continue'],
+    ['/me', 'en', '<h2>Security</h2>', 'Save']
+  ])(
+    'requires manual generation at %s with account-page signals',
+    async (url, lang, heading, submit) => {
+      setPage(
+        `${heading}<form>
+      <input id="new" type="text" autocomplete="new-password" />
+      <button type="submit">${submit}</button>
+    </form>`,
+        { url, lang }
+      )
+
+      const stop = await runAutofill()
+
+      expect(inputById('new').value).toBe('')
+      expect(renderPasswordGenerator).toHaveBeenCalledWith({
+        input: inputById('new')
+      })
+      stop()
+    }
+  )
+
   it('ignores a stored DOM path pointing at a new-password field', async () => {
     setPage(CHANGE_PASSWORD_FORM, { url: '/settings/security' })
 
@@ -531,24 +568,67 @@ describe('autofill on a signup page', () => {
     }
   )
 
-  it('offers the generator and types nothing', async () => {
+  it('generates one password for both explicitly marked signup fields', async () => {
     setPage(
       `<form>
         <input id="user" type="email" autocomplete="username" />
         <input id="pw" type="password" autocomplete="new-password" />
         <input id="pw2" type="password" autocomplete="new-password" />
       </form>`,
-      { url: '/join' }
+      { url: '/account/signup' }
     )
 
-    await runAutofill()
+    const stop = await runAutofill()
+    const password = inputById('pw').value
 
-    expect(renderPasswordGenerator).toHaveBeenCalledWith({
-      input: inputById('pw')
-    })
-    expect(inputById('pw').value).toBe('')
-    expect(inputById('pw2').value).toBe('')
+    expect(password).toHaveLength(12)
+    expect(inputById('pw2').value).toBe(password)
     expect(inputById('user').value).toBe('')
+    expect(renderPasswordGenerator).not.toHaveBeenCalled()
+    expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+      kind: 'appendGeneratedPasswordHistory',
+      entry: expect.objectContaining({ password })
+    })
+    stop()
+  })
+
+  it.each(['value="existing-draft"', 'readonly', 'disabled'])(
+    'leaves a signup password field with %s alone',
+    async (attribute) => {
+      setPage(
+        `<form>
+          <input id="user" autocomplete="email" />
+          <input id="pw" type="text" autocomplete="new-password" ${attribute} />
+        </form>`,
+        { url: '/signup' }
+      )
+      const initialValue = inputById('pw').value
+      const stop = await runAutofill()
+
+      expect(inputById('pw').value).toBe(initialValue)
+      expect(inputById('user').value).toBe('')
+      expect(renderPasswordGenerator).not.toHaveBeenCalled()
+      stop()
+    }
+  )
+
+  it('does not refill an automatically filled field that the user clears', async () => {
+    setPage(
+      '<form><input id="pw" type="text" autocomplete="new-password" /></form>',
+      {
+        url: '/signup'
+      }
+    )
+    const stop = await runAutofill()
+    const input = inputById('pw')
+    expect(input.value).toHaveLength(12)
+
+    input.value = ''
+    bodyInputChangeEmitter.emit('inputAdded', input)
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(input.value).toBe('')
+    stop()
   })
 })
 
@@ -610,19 +690,17 @@ describe('autofill on an unclassifiable page', () => {
     await runAutofill()
 
     // a signup form shows up after we already gave up on the page
-    const { bodyInputChangeEmitter } = await import('./domMutationObserver')
     document.body.innerHTML = `<form>
       <input type="email" autocomplete="username" />
-      <input id="newpw" type="password" autocomplete="new-password" />
+      <input id="newpw" type="text" autocomplete="section-signup new-password" />
       <input id="newpw2" type="password" autocomplete="new-password" />
     </form>`
     bodyInputChangeEmitter.emit('inputAdded', inputById('newpw'))
     await vi.advanceTimersByTimeAsync(600)
 
-    expect(renderPasswordGenerator).toHaveBeenCalledWith({
-      input: inputById('newpw')
-    })
-    expect(inputById('newpw').value).toBe('')
+    expect(renderPasswordGenerator).not.toHaveBeenCalled()
+    expect(inputById('newpw').value).toHaveLength(12)
+    expect(inputById('newpw2').value).toBe(inputById('newpw').value)
   })
 
   it('gives up on a non-english page with no autocomplete attributes', async () => {
@@ -838,7 +916,6 @@ describe('segmented 2FA widgets', () => {
     await runAutofill(initState([], { withTotp: true }))
 
     document.body.innerHTML = BITFINEX_2FA
-    const { bodyInputChangeEmitter } = await import('./domMutationObserver')
     bodyInputChangeEmitter.emit('inputAdded', inputById('otp-0'))
     await vi.advanceTimersByTimeAsync(600)
 
@@ -1117,7 +1194,6 @@ describe('selected account on multi-step login', () => {
       'beforeend',
       `<form>${googlePasswordInput}<input id="show-password" type="checkbox"></form>`
     )
-    const { bodyInputChangeEmitter } = await import('./domMutationObserver')
     bodyInputChangeEmitter.emit('inputAdded', inputById('password'))
     bodyInputChangeEmitter.emit('inputAdded', inputById('show-password'))
     await vi.advanceTimersByTimeAsync(600)

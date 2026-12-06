@@ -138,9 +138,8 @@ export class DOMEventsRecorder {
 
   getPassword(): string | undefined {
     const inputEvents = this.capturedInputEvents.filter(
-      ({ eventType: type, element }) => {
-        return type === 'input' && element.type === 'password'
-      }
+      ({ eventType, kind }) =>
+        eventType === 'input' && kind === WebInputType.PASSWORD
     )
     return inputEvents[inputEvents.length - 1]?.inputted
   }
