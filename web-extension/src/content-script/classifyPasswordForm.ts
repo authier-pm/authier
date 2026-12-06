@@ -32,6 +32,8 @@ const LOGIN_URL_RE =
   /(login|log-in|signin|sign-in|\bauth\b|session|sso|oauth|u\/login)/i
 const SETTINGS_URL_RE =
   /(settings|account|profile|preferences|security|change-?password|user\/edit|manage|admin)/i
+const SIGNUP_PATH_RE =
+  /(?:^|\/)(?:sign-?up|register|registration|join|create-account)(?:\/|$)/i
 const LOGOUT_HREF_RE = /(logout|log-out|signout|sign-out|session\/end)/i
 const LOGIN_FORM_ATTR_RE = /(login|signin|session)/i
 
@@ -274,9 +276,13 @@ export const classifyPasswordForm = (
       })
     }
     if (
+      (SETTINGS_URL_RE.test(location.pathname) &&
+        !SIGNUP_PATH_RE.test(location.pathname)) ||
       hasLogoutHref() ||
       (isEnglishPage() &&
-        CHANGE_PASSWORD_HEADING_RE.test(getScopeHeadingText(scope)))
+        (hasLogoutText() ||
+          CHANGE_PASSWORD_HEADING_RE.test(getScopeHeadingText(scope)) ||
+          SAVE_BUTTON_TEXT_RE.test(getSubmitElementText(scope))))
     ) {
       return buildClassification(PasswordFormKind.CHANGE_PASSWORD, 'high', {
         ...base,

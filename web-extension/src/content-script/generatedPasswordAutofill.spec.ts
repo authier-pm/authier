@@ -1,12 +1,25 @@
 import browser from 'webextension-polyfill'
 import { GENERATED_PASSWORD_HISTORY_STORAGE_KEY } from '@src/util/generatedPasswordHistory'
 import { WebInputType } from '@shared/generated/graphqlBaseTypes'
+import {
+  fillGeneratedPasswordIntoInput,
+  handleGeneratedPasswordAutofill,
+  resetAutofillStateForThisPage
+} from './autofill'
 
-const renderSaveCredentialsForm = vi.fn().mockResolvedValue(undefined)
-const addInputEvent = vi.fn()
-const getUsername = vi.fn()
-const toJSON = vi.fn().mockReturnValue([])
-const saveCapturedInputEvents = vi.fn().mockResolvedValue(undefined)
+const {
+  renderSaveCredentialsForm,
+  addInputEvent,
+  getUsername,
+  toJSON,
+  saveCapturedInputEvents
+} = vi.hoisted(() => ({
+  renderSaveCredentialsForm: vi.fn().mockResolvedValue(undefined),
+  addInputEvent: vi.fn(),
+  getUsername: vi.fn(),
+  toJSON: vi.fn().mockReturnValue([]),
+  saveCapturedInputEvents: vi.fn().mockResolvedValue(undefined)
+}))
 
 vi.mock('./renderSaveCredentialsForm', () => ({
   renderSaveCredentialsForm
@@ -70,8 +83,6 @@ describe('handleGeneratedPasswordAutofill', () => {
   })
 
   it('stores generated passwords before showing the save prompt', async () => {
-    const { handleGeneratedPasswordAutofill } = await import('./autofill')
-
     await handleGeneratedPasswordAutofill('generated-password', {
       showSavePrompt: true
     })
@@ -122,8 +133,6 @@ describe('handleGeneratedPasswordAutofill', () => {
     const passwordInput = document.getElementById(
       'password'
     ) as HTMLInputElement
-    const { handleGeneratedPasswordAutofill } = await import('./autofill')
-
     await handleGeneratedPasswordAutofill('generated-password', {
       passwordInput,
       showSavePrompt: true
@@ -155,44 +164,73 @@ describe('handleGeneratedPasswordAutofill', () => {
     )
   })
 
-  it('retries against a password input replaced during the first fill', async () => {
-    document.body.innerHTML = `<input
+  it.each([false, true])(
+    'fills a replacement input created during the first input event (automatic: %s)',
+    async (automatic) => {
+      document.body.innerHTML = `<form><input
       id="password"
-      type="password"
+      type="text"
       autocomplete="new-password"
       aria-label="Choose your password"
-    />`
-    const originalInput = document.getElementById(
-      'password'
-    ) as HTMLInputElement
-    let replacementInput: HTMLInputElement | null = null
+    /></form>`
+      const originalInput = document.getElementById(
+        'password'
+      ) as HTMLInputElement
+      let replacementInput: HTMLInputElement | null = null
+      originalInput.addEventListener(
+        'input',
+        () => {
+          replacementInput = originalInput.cloneNode() as HTMLInputElement
+          originalInput.replaceWith(replacementInput)
+        },
+        { once: true }
+      )
+      resetAutofillStateForThisPage()
+
+      const filledInput = await fillGeneratedPasswordIntoInput(
+        originalInput,
+        'generated-password',
+        {
+          automaticScope: automatic
+            ? (originalInput.form ?? document.body)
+            : undefined
+        }
+      )
+
+      expect(filledInput).toBe(replacementInput)
+      expect(replacementInput?.value).toBe('generated-password')
+      expect(replacementInput?.style.backgroundColor).toBe('')
+    }
+  )
+
+  it('preserves a different value that a signup replacement already contains', async () => {
+    document.body.innerHTML = `<form><input id="password" type="text" autocomplete="new-password" /></form>`
+    const form = document.querySelector('form')!
+    const originalInput = form.querySelector('input')!
     originalInput.addEventListener(
       'input',
       () => {
-        replacementInput = originalInput.cloneNode() as HTMLInputElement
-        originalInput.replaceWith(replacementInput)
+        const replacement = originalInput.cloneNode() as HTMLInputElement
+        replacement.value = 'generated-'
+        originalInput.replaceWith(replacement)
       },
       { once: true }
     )
-    const { fillGeneratedPasswordIntoInput, resetAutofillStateForThisPage } =
-      await import('./autofill')
     resetAutofillStateForThisPage()
 
     const filledInput = await fillGeneratedPasswordIntoInput(
       originalInput,
-      'generated-password'
+      'generated-password',
+      { automaticScope: form }
     )
 
-    expect(filledInput).toBe(replacementInput)
-    expect(replacementInput?.value).toBe('generated-password')
-    expect(replacementInput?.style.backgroundColor).toBe('')
+    expect(filledInput).toBeNull()
+    expect(form.querySelector('input')?.value).toBe('generated-')
   })
 })
 
 describe('fillGeneratedPasswordIntoInput confirmation fields', () => {
   const fillInto = async (primaryId: string) => {
-    const { fillGeneratedPasswordIntoInput, resetAutofillStateForThisPage } =
-      await import('./autofill')
     resetAutofillStateForThisPage()
 
     return fillGeneratedPasswordIntoInput(

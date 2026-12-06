@@ -154,8 +154,9 @@ captions, and captures `docs/screenshots/kostkohratky-large-form-generator.png`.
 
 The `tiktok-signup` scenario uses the text input with `autocomplete="new-password"`
 found on TikTok Ads signup. Run `pnpm playwright:ui-preview tiktokSignup.spec.ts`
-to verify Authier fills a generated password on load and capture
-`docs/screenshots/tiktok-signup-autofill.png`.
+to verify Authier fills a generated password on load and offers to save it with
+the signup email. The test captures `docs/screenshots/tiktok-signup-autofill.png`
+and `docs/screenshots/tiktok-signup-save-prompt.png`.
 
 Run it from `web-extension`:
 

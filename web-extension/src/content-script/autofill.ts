@@ -158,7 +158,8 @@ const attemptedSignupPasswordInputs = new WeakSet<HTMLInputElement>()
 /** Returns true when the form needs a new password, bypassing stored autofill. */
 async function handleNewPasswordCase(
   classification: PasswordFormClassification,
-  isActive: () => boolean
+  isActive: () => boolean,
+  onGeneratedPasswordFilled?: (input: HTMLInputElement) => void
 ) {
   if (
     classification.kind !== PasswordFormKind.SIGNUP &&
@@ -192,9 +193,10 @@ async function handleNewPasswordCase(
 
     if (filledInput) {
       attemptedSignupPasswordInputs.add(filledInput)
+      onGeneratedPasswordFilled?.(filledInput)
       await handleGeneratedPasswordAutofill(password, {
         passwordInput: filledInput,
-        showSavePrompt: false
+        showSavePrompt: !onGeneratedPasswordFilled
       })
     } else {
       const liveInput = resolveLiveGeneratedPasswordInput(input, scope)
@@ -211,7 +213,11 @@ async function handleNewPasswordCase(
   return true
 }
 
-function imitateKeyInput(el: HTMLInputElement, input: string) {
+function imitateKeyInput(
+  el: HTMLInputElement,
+  input: string,
+  replaceValue = false
+) {
   const setNativeInputValue = (
     targetEl: HTMLInputElement,
     nextValue: string
@@ -229,17 +235,14 @@ function imitateKeyInput(el: HTMLInputElement, input: string) {
     targetEl.value = nextValue
   }
 
-  const dispatchTextInputEvent = (
-    targetEl: HTMLInputElement,
-    key: string | null
-  ) => {
+  const dispatchTextInputEvent = (targetEl: HTMLInputElement, data: string) => {
     if (typeof InputEvent !== 'undefined') {
       const event = new InputEvent('input', {
         bubbles: true,
         cancelable: true,
         composed: true,
-        data: key,
-        inputType: key ? 'insertText' : 'insertReplacementText'
+        data,
+        inputType: replaceValue ? 'insertReplacementText' : 'insertText'
       })
       autofillEventsDispatched.add(event)
       targetEl.dispatchEvent(event)
@@ -256,49 +259,37 @@ function imitateKeyInput(el: HTMLInputElement, input: string) {
       return
     }
 
-    if (el.value !== '') {
-      el.value = '' // reset if there is already some value
-    }
     const dispatchAutofillEvent = (ev) => {
       autofillEventsDispatched.add(ev)
       el.dispatchEvent(ev)
     }
-    // dispatch focus event
+    const dispatchValueChange = (nextValue: string, data: string) => {
+      setNativeInputValue(el, nextValue)
+      // Input comes first so React's value tracker sees the change.
+      dispatchTextInputEvent(el, data)
+      dispatchAutofillEvent(new Event('change', { bubbles: true }))
+    }
 
-    for (let i = 0; i < input.length; i++) {
-      const key = input[i]
-      const keyboardEventInit = {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-
-        key: key,
-        keyCode: key.charCodeAt(0),
-        location: 0
+    if (replaceValue) {
+      // A controlled form can replace the node during the first input event.
+      // Give that event the complete value so the replacement can retain it.
+      dispatchValueChange(input, input)
+    } else {
+      if (el.value !== '') el.value = ''
+      for (const key of input) {
+        const keyboardEventInit = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          key,
+          keyCode: key.charCodeAt(0),
+          location: 0
+        }
+        dispatchAutofillEvent(new KeyboardEvent('keydown', keyboardEventInit))
+        dispatchAutofillEvent(new KeyboardEvent('keypress', keyboardEventInit))
+        dispatchAutofillEvent(new KeyboardEvent('keyup', keyboardEventInit))
+        dispatchValueChange(`${el.value}${key}`, key)
       }
-      const keyDown = new KeyboardEvent('keydown', keyboardEventInit)
-
-      dispatchAutofillEvent(keyDown)
-
-      const keyPress = new KeyboardEvent('keypress', keyboardEventInit)
-
-      dispatchAutofillEvent(keyPress)
-
-      const keyUp = new KeyboardEvent('keyup', keyboardEventInit)
-
-      dispatchAutofillEvent(keyUp)
-      setNativeInputValue(el, `${el.value}${key}`)
-
-      /**
-       * input before change, the order a real browser uses. The other way round
-       * the change event consumes React's value-tracker delta, so the InputEvent
-       * that follows is a no-op and handlers reading inputType see nothing.
-       */
-      dispatchTextInputEvent(el, key)
-
-      const change = new Event('change', { bubbles: true })
-      dispatchAutofillEvent(change)
-      // await sleep(2) // this is to make it a bit more realistic
     }
 
     // blur does not bubble, and React maps onBlur from focusout - dispatch both
@@ -312,7 +303,8 @@ function imitateKeyInput(el: HTMLInputElement, input: string) {
 
 export const autofillValueIntoInput = (
   element: HTMLInputElement,
-  value: string
+  value: string,
+  { replaceValue = false }: { replaceValue?: boolean } = {}
 ) => {
   log('autofillValueIntoInput:', element)
 
@@ -337,7 +329,7 @@ export const autofillValueIntoInput = (
     return null // could be dangerous to autofill into a hidden element-if the website got hacked, someone could be using this: https://websecurity.dev/password-managers/autofill/
   }
 
-  imitateKeyInput(element, value)
+  imitateKeyInput(element, value, replaceValue)
   filledElements.add(element)
 
   return element
@@ -418,7 +410,7 @@ const fillGeneratedPasswordCompanions = async (
     }
 
     for (const companion of pendingCompanions) {
-      imitateKeyInput(companion, password)
+      imitateKeyInput(companion, password, automatic)
       filledElements.add(companion)
     }
     await wait(0)
@@ -452,7 +444,9 @@ export const fillGeneratedPasswordIntoInput = async (
       return null
     }
 
-    autofillValueIntoInput(currentInput, password)
+    autofillValueIntoInput(currentInput, password, {
+      replaceValue: automaticScope !== undefined
+    })
     await wait(0)
     if (signal.aborted) return null
 
@@ -549,7 +543,13 @@ export const resetAutofillStateForThisPage = () => {
 
 export const autofill = (
   initState: IInitStateRes,
-  { userInitiated = false }: { userInitiated?: boolean } = {}
+  {
+    userInitiated = false,
+    onGeneratedPasswordFilled
+  }: {
+    userInitiated?: boolean
+    onGeneratedPasswordFilled?: (input: HTMLInputElement) => void
+  } = {}
 ) => {
   let stopped = false
   const signal = contentVaultSignal()
@@ -685,7 +685,13 @@ export const autofill = (
     // autofill, the next form to appear may be a login form
     armInputAddedHandler()
 
-    if (await handleNewPasswordCase(classification, isActive)) {
+    if (
+      await handleNewPasswordCase(
+        classification,
+        isActive,
+        onGeneratedPasswordFilled
+      )
+    ) {
       if (
         isActive() &&
         classification.kind === PasswordFormKind.CHANGE_PASSWORD
@@ -902,7 +908,13 @@ export const autofill = (
           const dynamicClassification = classifyPageForAutofill(
             filterUselessInputs(document.body)
           )
-          if (await handleNewPasswordCase(dynamicClassification, isActive))
+          if (
+            await handleNewPasswordCase(
+              dynamicClassification,
+              isActive,
+              onGeneratedPasswordFilled
+            )
+          )
             return
           if (!isActive() || filledElements.size >= 2) return
 

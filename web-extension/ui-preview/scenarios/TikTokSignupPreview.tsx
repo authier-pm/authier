@@ -11,6 +11,7 @@ const fieldClass =
 export function TikTokSignupPreview() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const nativeSubmit = new URLSearchParams(location.search).has('native-submit')
 
   useEffect(() => {
     setPreviewContentScriptState({
@@ -60,7 +61,7 @@ export function TikTokSignupPreview() {
         <button
           className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-200 disabled:text-slate-600"
           disabled={!email || !password}
-          type="button"
+          type={nativeSubmit ? 'submit' : 'button'}
         >
           Sign up
         </button>
