@@ -6,10 +6,7 @@ import {
   initializeVerificationCodes
 } from './verificationCodes'
 import { fetchRelayedVerificationCodes } from './relayedVerificationCodes'
-import {
-  appendGeneratedPasswordHistoryEntry,
-  generatedPasswordHistoryEntrySchema
-} from '@src/util/generatedPasswordHistory'
+import { handleGeneratedPasswordHistoryMessage } from './generatedPasswordHistory'
 import { apolloClient } from '@src/apollo/apolloClient'
 import {
   AddWebInputsDocument,
@@ -125,20 +122,7 @@ browser.storage.onChanged.addListener((changes, areaName) => {
   }
 })
 
-browser.runtime.onMessage.addListener((message: unknown, sender) => {
-  if (
-    typeof message !== 'object' ||
-    message === null ||
-    !('kind' in message) ||
-    message.kind !== 'appendGeneratedPasswordHistory' ||
-    !('entry' in message)
-  )
-    return
-  const parsed = generatedPasswordHistoryEntrySchema.safeParse(message.entry)
-  if (!parsed.success || !sender.url || sender.url !== parsed.data.pageUrl)
-    return
-  return appendGeneratedPasswordHistoryEntry(parsed.data).then(() => true)
-})
+browser.runtime.onMessage.addListener(handleGeneratedPasswordHistoryMessage)
 
 const appRouter = tc.router({
   getLoginSession: extensionProcedure.query(() =>
