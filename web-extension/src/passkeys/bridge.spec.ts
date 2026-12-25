@@ -189,6 +189,18 @@ describe('isolated passkey bridge', () => {
     })
     expect(window.postMessage).toHaveBeenCalledTimes(1)
   })
+  it('cancels pending work when its document unloads', async () => {
+    const runtime = vi.fn(() => new Promise<never>(() => {}))
+    cleanups.push(installPasskeyBridge(runtime))
+    window.dispatchEvent(new Event('pagehide'))
+    expect(runtime).not.toHaveBeenCalled()
+    sendRequest(serializePasskeyRequest('create', options, 'request-1')!)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(runtime).toHaveBeenLastCalledWith({
+      kind: 'authierPasskeyCancel',
+      requestId: 'request-1'
+    })
+  })
   it('falls back when the extension has disconnected', async () => {
     cleanups.push(
       installPasskeyBridge(vi.fn().mockRejectedValue(new Error('Disconnected')))

@@ -116,10 +116,10 @@ export const passkeyRequestManager = new PasskeyRequestManager(
     // The user may already have closed the window. That benign race needs no error UI.
     close: (windowId) =>
       browser.windows.remove(windowId).catch(() => undefined),
-    isCurrentTab: (tabId, url) =>
+    activeTabUrl: (tabId) =>
       browser.tabs.get(tabId).then(
-        (tab) => tab.url === url && tab.active,
-        () => false
+        (tab) => (tab.active ? tab.url : undefined),
+        () => undefined
       )
   }
 )
@@ -210,9 +210,9 @@ export function handlePasskeyMessage(
 browser.tabs.onRemoved.addListener((tabId) =>
   passkeyRequestManager.cancelTab(tabId)
 )
-browser.tabs.onUpdated.addListener((tabId, change) => {
-  if (change.status === 'loading' || change.url)
-    passkeyRequestManager.cancelTab(tabId)
+// Ignore status: Chromium also reports "loading" when an iframe navigates.
+browser.tabs.onUpdated.addListener((tabId, { url }) => {
+  if (url) passkeyRequestManager.tabNavigated(tabId, url)
 })
 browser.windows.onRemoved.addListener((windowId) =>
   passkeyRequestManager.windowClosed(windowId)

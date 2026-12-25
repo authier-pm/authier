@@ -34,6 +34,15 @@ for (const scenario of [
     path: '/checkpoint/advanced_protection/?next=https%3A%2F%2Fwww.facebook.com%2F#'
   },
   {
+    name: 'Meta Accounts Center after client-side navigation',
+    origin: 'https://accountscenter.meta.com',
+    rpId: 'accounts.meta.com',
+    prf: true,
+    appid: '',
+    path: '/password_and_security/',
+    route: '/password_and_security/two_factor'
+  },
+  {
     name: 'Google sign-in with legacy AppID under nonce CSP',
     origin: 'https://accounts.google.com',
     rpId: 'google.com',
@@ -156,6 +165,12 @@ for (const scenario of [
       }, snapshot)
       const site = await context.newPage()
       await site.goto(`${scenario.origin}${scenario.path ?? '/'}`)
+      // Single-page apps change the tab's URL but not the extension's sender.url.
+      if (scenario.route)
+        await site.evaluate(
+          (route) => history.pushState({}, '', route),
+          scenario.route
+        )
       const popupPromise = context.waitForEvent('page', { timeout: 10_000 })
       const registration = site.evaluate(async (scenario) => {
         const credential = (await navigator.credentials.create({
@@ -294,6 +309,9 @@ for (const scenario of [
       void assertion.catch(() => undefined)
       const assertionPopup = await assertionPopupPromise
       await assertionPopup.waitForURL('**/js/passkey.html?*')
+      // Another route change must not close an approval that is already open.
+      if (scenario.route)
+        await site.evaluate(() => history.replaceState({}, '', '#approving'))
       await expect(
         assertionPopup.getByRole('radio', { name: /alex@example.com/ })
       ).toBeChecked()

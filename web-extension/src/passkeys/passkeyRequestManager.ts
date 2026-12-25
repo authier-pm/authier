@@ -39,7 +39,8 @@ export interface PasskeyWindows {
   approvalUrl(token: string): string
   open(token: string): Promise<number>
   close(windowId: number): Promise<unknown>
-  isCurrentTab(tabId: number, url: string): Promise<boolean>
+  /** Live URL of a tab, or undefined once it is closed or not the active tab. */
+  activeTabUrl(tabId: number): Promise<string | undefined>
 }
 
 type RequestOptions =
@@ -51,7 +52,6 @@ type PendingRequest = RequestOptions & {
   requestId: string
   tabId: number
   windowTitle?: string
-  url: string
   origin: string
   authenticatorOrigin: PasskeyOrigin
   rpId: string
@@ -77,6 +77,13 @@ export const passkeyErrorReply = (error: unknown): PasskeyReply => ({
 })
 
 const denied = (message: string) => new DOMException(message, 'NotAllowedError')
+
+/**
+ * Browsers freeze sender.url when a document loads, so a single-page app that
+ * changed its route no longer matches the tab's URL. Its origin cannot change.
+ */
+const getOrigin = (url: string | undefined) =>
+  url && URL.canParse(url) ? new URL(url).origin : undefined
 
 export class PasskeyRequestManager {
   private pending = new Map<string, PendingRequest>()
@@ -107,8 +114,7 @@ export class PasskeyRequestManager {
     }
     const tabId = sender.tab.id
     const windowTitle = sender.tab.title
-    const url = sender.url
-    const origin = new URL(url).origin
+    const origin = new URL(sender.url).origin
     const serializedOptions = JSON.stringify(request.options)
     if (!serializedOptions || serializedOptions.length > 262_144) {
       throw new DOMException('The passkey request is too large.', 'DataError')
@@ -148,7 +154,6 @@ export class PasskeyRequestManager {
         requestId: request.requestId,
         tabId,
         windowTitle,
-        url,
         origin,
         authenticatorOrigin: origin,
         rpId,
@@ -241,7 +246,8 @@ export class PasskeyRequestManager {
     if (
       this.pending.get(pending.token) !== pending ||
       this.repository.identity() !== pending.identity ||
-      !(await this.windows.isCurrentTab(pending.tabId, pending.url))
+      getOrigin(await this.windows.activeTabUrl(pending.tabId)) !==
+        pending.origin
     ) {
       const error = denied('The website or vault changed. Please try again.')
       this.finish(pending.token, passkeyErrorReply(error))
@@ -455,11 +461,11 @@ export class PasskeyRequestManager {
 
   cancel(requestId: string, sender: PasskeySender) {
     for (const pending of this.pending.values()) {
+      // No frameId check: Chromium can renumber a top frame that is unloading.
       if (
         sender.id === this.windows.extensionId &&
-        sender.frameId === 0 &&
         pending.tabId === sender.tab?.id &&
-        pending.url === sender.url &&
+        pending.origin === getOrigin(sender.url) &&
         pending.requestId === requestId
       ) {
         this.finish(
@@ -479,6 +485,17 @@ export class PasskeyRequestManager {
           pending.token,
           passkeyErrorReply(denied('The website was closed or navigated away.'))
         )
+    }
+  }
+
+  /**
+   * Browsers report route changes in single-page apps like page loads, so only
+   * leaving the origin cancels here. The bridge cancels when its document unloads.
+   */
+  tabNavigated(tabId: number, url: string) {
+    for (const pending of this.pending.values()) {
+      if (pending.tabId === tabId && pending.origin !== getOrigin(url))
+        this.cancelTab(tabId)
     }
   }
 

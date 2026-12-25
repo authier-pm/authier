@@ -6,6 +6,7 @@ import {
   type PasskeySender,
   type PasskeyWindows
 } from './passkeyRequestManager'
+import { authorizePasskeyOrigin } from './relyingParty'
 import { createPasskey, type PasskeyCreationOptions } from './webauthn'
 import { fromBase64url } from './encoding'
 import type { PasskeyData } from '@shared/passkeySchema'
@@ -29,6 +30,7 @@ let windows: PasskeyWindows
 let session: object | null
 let passkeys: PasskeyData[]
 let token: string
+let tabUrl: string | undefined
 const approval = (): PasskeySender => ({
   id: 'extension',
   url: windows.approvalUrl(token)
@@ -58,6 +60,7 @@ beforeEach(() => {
   session = {}
   passkeys = []
   token = ''
+  tabUrl = website.url
   repository = {
     initialize: async () => undefined,
     identity: () => 'user:salt',
@@ -83,7 +86,7 @@ beforeEach(() => {
       return 10
     }),
     close: vi.fn(async () => undefined),
-    isCurrentTab: vi.fn(async () => true)
+    activeTabUrl: vi.fn(async () => tabUrl)
   }
   manager = new PasskeyRequestManager(repository, windows)
 })
@@ -108,6 +111,7 @@ describe('trusted passkey ceremonies', () => {
   it('creates a Facebook-style passkey with related origin authorization and optional PRF', async () => {
     const origin = 'https://accountscenter.facebook.com'
     const facebook = { ...website, url: `${origin}/passkey/management` }
+    tabUrl = facebook.url
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(Response.json({ origins: [origin] }))
@@ -350,13 +354,15 @@ describe('trusted passkey ceremonies', () => {
         { ...website, frameId: 2 }
       )
     ).rejects.toThrow('top-level')
+    tabUrl = 'https://evil.example.net/'
     await expect(
       manager.begin(
         { requestId: 'x', operation: 'create', options },
-        { ...website, url: 'https://evil.example.net/' }
+        { ...website, url: tabUrl }
       )
     ).resolves.toMatchObject({ status: 'error', name: 'SecurityError' })
     expect(windows.open).not.toHaveBeenCalled()
+    tabUrl = website.url
     const result = start()
     await opened()
     await expect(manager.verify(token, 'correct', website)).rejects.toThrow(
@@ -580,6 +586,7 @@ describe('trusted passkey ceremonies', () => {
       true
     )
     passkeys.push(passkey)
+    tabUrl = `${googleOrigin}/v3/signin/challenge/pk`
     const result = manager.begin(
       {
         requestId: 'google-sign-in',
@@ -601,7 +608,7 @@ describe('trusted passkey ceremonies', () => {
           }
         }
       },
-      { ...website, url: `${googleOrigin}/v3/signin/challenge/pk` }
+      { ...website, url: tabUrl }
     )
     await opened()
     const view = await manager.view(token, approval())
@@ -673,13 +680,100 @@ describe('trusted passkey ceremonies', () => {
     const result = start()
     await opened()
     await manager.verify(token, 'correct', approval())
-    windows.isCurrentTab = async () => false
+    tabUrl = 'https://example.net/login'
     await expect(manager.approve(token, undefined, approval())).rejects.toThrow(
       'website or vault changed'
     )
     expect(repository.save).not.toHaveBeenCalled()
     manager.cancelTab(7)
     await result
+  })
+
+  it('opens approval after a single-page app changed its route', async () => {
+    // Meta Accounts Center: sender.url keeps the page that was loaded first.
+    const origin = 'https://accountscenter.meta.com'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ origins: [origin] }))
+    )
+    const { passkey } = await createPasskey(
+      { ...options, rp: { id: 'accounts.meta.com', name: 'Meta' } },
+      await authorizePasskeyOrigin('accounts.meta.com', origin),
+      true
+    )
+    passkeys.push(passkey)
+    tabUrl = `${origin}/password_and_security/two_factor`
+    const result = manager.begin(
+      {
+        requestId: 'request',
+        operation: 'get',
+        options: {
+          challenge: options.challenge,
+          rpId: 'accounts.meta.com',
+          allowCredentials: [{ type: 'public-key', id: passkey.credentialId }],
+          userVerification: 'required',
+          timeout: 60_000
+        }
+      },
+      { ...website, url: `${origin}/password_and_security/` }
+    )
+    await opened()
+    await manager.approve(token, passkey.credentialId, approval())
+    expect(await result).toMatchObject({
+      status: 'ok',
+      credential: { id: passkey.credentialId }
+    })
+  })
+
+  it('stays open when the page changes its route during approval', async () => {
+    const result = start()
+    await opened()
+    tabUrl = 'https://example.com/login?step=passkey#approve'
+    manager.tabNavigated(7, tabUrl)
+    await manager.verify(token, 'correct', approval())
+    await manager.approve(token, undefined, approval())
+    expect(await result).toMatchObject({ status: 'ok' })
+  })
+
+  it.each([
+    'https://example.net/login',
+    'https://accounts.example.com/login',
+    'https://example.com:8443/login',
+    'http://example.com/login',
+    'about:blank'
+  ])('closes approval when the tab navigates to %s', async (url) => {
+    const result = start()
+    await opened()
+    manager.tabNavigated(99, url)
+    expect((await manager.view(token, approval())).operation).toBe('create')
+    manager.tabNavigated(7, url)
+    expect(await result).toMatchObject({
+      status: 'error',
+      name: 'NotAllowedError'
+    })
+    await vi.waitFor(() => expect(windows.close).toHaveBeenCalledWith(10))
+  })
+
+  it.each([undefined, 'https://example.net/', 'about:blank'])(
+    'does not open approval when the active tab shows %s',
+    async (url) => {
+      tabUrl = url
+      expect(await start()).toMatchObject({
+        status: 'error',
+        name: 'NotAllowedError'
+      })
+      expect(windows.open).not.toHaveBeenCalled()
+    }
+  )
+
+  it('honors a cancellation from a document that is already unloading', async () => {
+    const result = start()
+    await opened()
+    manager.cancel('request', { ...website, url: 'https://example.net/' })
+    expect((await manager.view(token, approval())).operation).toBe('create')
+    manager.cancel('request', { ...website, frameId: 4 })
+    expect(await result).toMatchObject({ status: 'error', name: 'AbortError' })
+    await vi.waitFor(() => expect(windows.close).toHaveBeenCalledWith(10))
   })
 
   it('reserves the tab and honors aborts while the vault is initializing', async () => {
@@ -727,11 +821,11 @@ describe('trusted passkey ceremonies', () => {
     const result = start()
     await opened()
     await manager.verify(token, 'correct', approval())
-    const tab = deferred<boolean>()
-    windows.isCurrentTab = () => tab.promise
+    const tab = deferred<string | undefined>()
+    windows.activeTabUrl = () => tab.promise
     const approving = manager.approve(token, undefined, approval())
     repository.identity = () => 'another-user:another-salt'
-    tab.resolve(true)
+    tab.resolve(tabUrl)
     await expect(approving).rejects.toThrow('website or vault changed')
     expect(await result).toMatchObject({ status: 'error' })
     expect(repository.save).not.toHaveBeenCalled()
