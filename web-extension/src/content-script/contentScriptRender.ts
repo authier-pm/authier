@@ -66,16 +66,21 @@ export function recordInputs(e?: KeyboardEvent) {
 }
 
 async function clicked(e: MouseEvent) {
-  const signal = contentVaultSignal()
-  //@ts-expect-error TODO
-  if (e.target.type === 'password' || e.target.type === 'text') {
-    domRecorder.addInputEvent({
-      element: e.target as HTMLInputElement,
-      eventType: 'input',
-      kind: getWebInputKind(e.target as HTMLInputElement)
-    })
-    clickCount = clickCount + 1
+  const { target } = e
+  if (
+    !(target instanceof HTMLInputElement) ||
+    (target.type !== 'password' && target.type !== 'text')
+  ) {
+    return
   }
+
+  const signal = contentVaultSignal()
+  domRecorder.addInputEvent({
+    element: target,
+    eventType: 'input',
+    kind: getWebInputKind(target)
+  })
+  clickCount = clickCount + 1
 
   if (clickCount === 2) {
     await trpc.saveCapturedInputEvents.mutate({
