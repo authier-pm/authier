@@ -7,7 +7,10 @@ import type {
   ISaveLoginModalState
 } from '@src/background/chromeRuntimeListener'
 import type { IInitStateRes } from '@src/content-script/contentScript'
-import type { WebInputElement } from '@shared/generated/graphqlBaseTypes'
+import {
+  WebInputType,
+  type WebInputElement
+} from '@shared/generated/graphqlBaseTypes'
 
 const PENDING_MODAL_STORAGE_KEY = 'preview-pending-save-login-modal'
 const CAPTURED_INPUTS_STORAGE_KEY = 'preview-captured-inputs'
@@ -101,7 +104,16 @@ export const trpc = {
   saveCapturedInputEvents: {
     mutate: async (input: { inputEvents: ICapturedInput[] }) => {
       capturedInputEvents = input.inputEvents
-      writeSessionJson(CAPTURED_INPUTS_STORAGE_KEY, input.inputEvents)
+      const carryable = input.inputEvents.filter(
+        (event) =>
+          event.kind !== WebInputType.NEW_PASSWORD &&
+          event.kind !== WebInputType.NEW_PASSWORD_CONFIRMATION
+      )
+      if (carryable.length > 0) {
+        writeSessionJson(CAPTURED_INPUTS_STORAGE_KEY, carryable)
+      } else {
+        sessionStorage.removeItem(CAPTURED_INPUTS_STORAGE_KEY)
+      }
     }
   },
   getCapturedInputEvents: {
@@ -119,13 +131,14 @@ export const trpc = {
       writeSessionJson(PENDING_MODAL_STORAGE_KEY, state)
       if (state.capturedInputEvents) {
         capturedInputEvents = state.capturedInputEvents
-        writeSessionJson(CAPTURED_INPUTS_STORAGE_KEY, state.capturedInputEvents)
       }
     }
   },
   hideLoginCredentialsModal: {
     mutate: async () => {
+      capturedInputEvents = []
       sessionStorage.removeItem(PENDING_MODAL_STORAGE_KEY)
+      sessionStorage.removeItem(CAPTURED_INPUTS_STORAGE_KEY)
     }
   },
   addLoginCredentials: {
@@ -140,7 +153,9 @@ export const trpc = {
         readSessionJson<unknown[]>(SAVED_CREDENTIALS_STORAGE_KEY) ?? []
       saved.push(payload)
       writeSessionJson(SAVED_CREDENTIALS_STORAGE_KEY, saved)
+      capturedInputEvents = []
       sessionStorage.removeItem(PENDING_MODAL_STORAGE_KEY)
+      sessionStorage.removeItem(CAPTURED_INPUTS_STORAGE_KEY)
       return true
     }
   },
@@ -162,7 +177,9 @@ export const trpc = {
         readSessionJson<unknown[]>(UPDATED_CREDENTIALS_STORAGE_KEY) ?? []
       updated.push(payload)
       writeSessionJson(UPDATED_CREDENTIALS_STORAGE_KEY, updated)
+      capturedInputEvents = []
       sessionStorage.removeItem(PENDING_MODAL_STORAGE_KEY)
+      sessionStorage.removeItem(CAPTURED_INPUTS_STORAGE_KEY)
       return { id: payload.secretId, version: 2 }
     }
   },

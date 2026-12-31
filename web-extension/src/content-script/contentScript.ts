@@ -34,6 +34,8 @@ import {
 import {
   clearPasswordCaptureSession,
   getAutofilledLoginId,
+  recordAutofilledLoginId,
+  registerPromptCompletedHandler,
   resolvePasswordCaptureKind
 } from './passwordCapture'
 import { matchExistingLoginCredentials } from './matchExistingCredential'
@@ -237,17 +239,20 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
     return
   }
 
-  const {
-    extensionDeviceReady,
-    secretsForHost,
-    autofillEnabled,
-    previousCapturedInputEvents
-  } = stateInitRes
+  const { extensionDeviceReady, secretsForHost, autofillEnabled } = stateInitRes
 
   if (!extensionDeviceReady || !autofillEnabled) {
     log('no need to do anything-user locked out')
     return
   }
+
+  registerPromptCompletedHandler(() => {
+    domRecorder.clearCapturedEvents()
+    recordAutofilledLoginId(null)
+    if (stateInitRes) {
+      stateInitRes.previousCapturedInputEvents = undefined
+    }
+  })
 
   document.addEventListener('keydown', recordInputs, true)
 
@@ -270,7 +275,7 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
 
     void showSavePromptIfAppropriate(secretsForHost, {
       scope,
-      previousCapturedInputEvents,
+      previousCapturedInputEvents: stateInitRes?.previousCapturedInputEvents,
       isExplicitSubmit: true
     })
   }
@@ -455,7 +460,7 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
     })
     void showSavePromptIfAppropriate(secretsForHost, {
       scope,
-      previousCapturedInputEvents,
+      previousCapturedInputEvents: stateInitRes?.previousCapturedInputEvents,
       isExplicitSubmit: true
     })
   }
@@ -466,7 +471,7 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
     if (!scope) return
     void showSavePromptIfAppropriate(secretsForHost, {
       scope,
-      previousCapturedInputEvents,
+      previousCapturedInputEvents: stateInitRes?.previousCapturedInputEvents,
       isExplicitSubmit: false
     })
   }

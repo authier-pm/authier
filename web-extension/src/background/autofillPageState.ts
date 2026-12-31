@@ -1,3 +1,4 @@
+import { WebInputType } from '@shared/generated/graphqlBaseTypes'
 import type {
   ICapturedInput,
   ISaveLoginModalState
@@ -68,13 +69,36 @@ export const deletePendingSaveLoginModal = (
   if (documentKey) saveLoginModalsStates.delete(documentKey)
 }
 
+/**
+ * Clears both the pending save/update prompt and carried-over captured inputs
+ * once a credential flow is saved, updated, or dismissed so completed captures
+ * cannot bleed into later logins on the same site.
+ */
+export const clearCompletedCaptureState = (
+  navigationKey: string | null,
+  documentKey?: string
+) => {
+  deletePendingSaveLoginModal(navigationKey, documentKey)
+  if (navigationKey) capturedInputsByNavigation.delete(navigationKey)
+  if (documentKey) capturedInputsByDocument.delete(documentKey)
+}
+
+const isCarryableStepInput = (input: ICapturedInput) =>
+  input.kind !== WebInputType.NEW_PASSWORD &&
+  input.kind !== WebInputType.NEW_PASSWORD_CONFIRMATION
+
 export const setNavigationCapturedInputs = (
   tabId: number,
   navigationKey: string,
   inputs: ICapturedInput[]
 ) => {
   deleteKeysForTab(capturedInputsByNavigation, tabId, [navigationKey])
-  capturedInputsByNavigation.set(navigationKey, inputs)
+  const carryable = inputs.filter(isCarryableStepInput)
+  if (carryable.length === 0) {
+    capturedInputsByNavigation.delete(navigationKey)
+    return
+  }
+  capturedInputsByNavigation.set(navigationKey, carryable)
 }
 
 export const clearNavigationStateForOtherSites = (

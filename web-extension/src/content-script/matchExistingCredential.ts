@@ -107,40 +107,50 @@ export const matchExistingLoginCredentials = (
     }
   }
 
-  // 1. Explicit username match against existing credentials for this host.
-  if (normalizedUsername) {
+  const matchByUsername = (
+    targetNormalizedUsername: string
+  ): MatchedCredentialPlan | null => {
     const usernameMatches = existingLogins.filter(
       (secret) =>
         normalizeUsername(secret.loginCredentials.username) ===
-        normalizedUsername
+        targetNormalizedUsername
     )
-    if (usernameMatches.length > 0) {
-      const alreadySaved = usernameMatches.some(
-        (secret) => secret.loginCredentials.password === capture.password
-      )
-      if (alreadySaved) {
-        return { action: 'none' }
-      }
-      const best =
-        usernameMatches.find(
-          (secret) => secret.id === capture.autofilledSecretId
-        ) ??
-        (capture.currentPassword
-          ? usernameMatches.find(
-              (secret) =>
-                secret.loginCredentials.password === capture.currentPassword
-            )
-          : undefined) ??
-        usernameMatches[0]
+    if (usernameMatches.length === 0) {
+      return null
+    }
+    const alreadySaved = usernameMatches.some(
+      (secret) => secret.loginCredentials.password === capture.password
+    )
+    if (alreadySaved) {
+      return { action: 'none' }
+    }
+    const best =
+      usernameMatches.find(
+        (secret) => secret.id === capture.autofilledSecretId
+      ) ??
+      (capture.currentPassword
+        ? usernameMatches.find(
+            (secret) =>
+              secret.loginCredentials.password === capture.currentPassword
+          )
+        : undefined) ??
+      usernameMatches[0]
 
-      return buildUpdatePlan({
-        matchedSecret: best,
-        preferred: usernameMatches,
-        existingLogins,
-        matchReason: 'username',
-        password: capture.password,
-        currentPassword: capture.currentPassword
-      })
+    return buildUpdatePlan({
+      matchedSecret: best,
+      preferred: usernameMatches,
+      existingLogins,
+      matchReason: 'username',
+      password: capture.password,
+      currentPassword: capture.currentPassword
+    })
+  }
+
+  // 1. Explicit username captured from a form input takes highest precedence.
+  if (normalizedUsername && capture.usernameFromInput === true) {
+    const explicitUsernameMatch = matchByUsername(normalizedUsername)
+    if (explicitUsernameMatch) {
+      return explicitUsernameMatch
     }
   }
 
@@ -191,6 +201,15 @@ export const matchExistingLoginCredentials = (
         password: capture.password,
         currentPassword: capture.currentPassword
       })
+    }
+  }
+
+  // 4. Fallback username hint (e.g. scraped visible page email or restored modal)
+  // when stronger explicit evidence did not identify another credential.
+  if (normalizedUsername && capture.usernameFromInput !== true) {
+    const fallbackUsernameMatch = matchByUsername(normalizedUsername)
+    if (fallbackUsernameMatch) {
+      return fallbackUsernameMatch
     }
   }
 

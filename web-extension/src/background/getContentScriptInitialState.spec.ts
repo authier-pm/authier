@@ -1,5 +1,8 @@
 import browser from 'webextension-polyfill'
-import { EncryptedSecretType } from '@shared/generated/graphqlBaseTypes'
+import {
+  EncryptedSecretType,
+  WebInputType
+} from '@shared/generated/graphqlBaseTypes'
 import { matchesCredentialHost } from '@shared/urlUtils'
 import type { ILoginSecret, ITOTPSecret } from '@src/util/useDeviceState'
 import { getAutofillSender } from './autofillSender'
@@ -9,6 +12,7 @@ import {
   capturedInputsByNavigation,
   saveLoginModalsStates,
   clearAutofillPageState,
+  clearCompletedCaptureState,
   PENDING_SAVE_MODAL_TTL_MS,
   setPendingSaveLoginModal,
   setNavigationCapturedInputs
@@ -259,7 +263,29 @@ describe('navigation-surviving password change prompts', () => {
       sourceUrl: 'https://accounts.example.com/settings/password'
     }
     setPendingSaveLoginModal(9, navKey, pending)
-    setNavigationCapturedInputs(9, navKey, [])
+    setNavigationCapturedInputs(9, navKey, [
+      {
+        cssSelector: '#current',
+        domOrdinal: 0,
+        type: 'input',
+        kind: WebInputType.PASSWORD,
+        inputted: 'synthetic-password'
+      },
+      {
+        cssSelector: '#next',
+        domOrdinal: 0,
+        type: 'input',
+        kind: WebInputType.NEW_PASSWORD,
+        inputted: 'new-rotated-password'
+      },
+      {
+        cssSelector: '#confirm',
+        domOrdinal: 0,
+        type: 'input',
+        kind: WebInputType.NEW_PASSWORD_CONFIRMATION,
+        inputted: 'new-rotated-password'
+      }
+    ])
 
     const afterReload = await getContentScriptInitialState(
       'https://accounts.example.com/settings/done',
@@ -268,7 +294,12 @@ describe('navigation-surviving password change prompts', () => {
       true
     )
     expect(afterReload.saveLoginModalsState).toMatchObject(pending)
-    expect(afterReload.previousCapturedInputEvents).toEqual([])
+    expect(afterReload.previousCapturedInputEvents).toEqual([
+      expect.objectContaining({
+        kind: WebInputType.PASSWORD,
+        inputted: 'synthetic-password'
+      })
+    ])
 
     const afterSubdomainRedirect = await getContentScriptInitialState(
       'https://app.example.com/dashboard',
@@ -277,6 +308,19 @@ describe('navigation-surviving password change prompts', () => {
       true
     )
     expect(afterSubdomainRedirect.saveLoginModalsState).toMatchObject(pending)
+
+    clearCompletedCaptureState(
+      navKey,
+      '9:fresh-chromium-doc-3:https://app.example.com'
+    )
+    const afterCompleted = await getContentScriptInitialState(
+      'https://app.example.com/login',
+      9,
+      '9:fresh-chromium-doc-4:https://app.example.com',
+      true
+    )
+    expect(afterCompleted.saveLoginModalsState).toBeUndefined()
+    expect(afterCompleted.previousCapturedInputEvents).toBeUndefined()
   })
 
   it('never leaks across tabs, subframes, private suffixes, scheme downgrades, or other sites', async () => {

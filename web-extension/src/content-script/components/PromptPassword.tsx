@@ -5,7 +5,10 @@ import browser from 'webextension-polyfill'
 
 import { ICapturedInput } from '../../background/backgroundPage'
 import { trpc } from '../connectTRPC'
-import { markSavePromptDismissed } from '../passwordCapture'
+import {
+  markSavePromptDismissed,
+  notifyPromptCompleted
+} from '../passwordCapture'
 import {
   removeSaveCredentialsForm,
   type SaveCredentialsPromptCandidate
@@ -386,6 +389,7 @@ export const PromptPassword = ({
         password,
         sourceUrl: effectiveSourceUrl
       })
+      notifyPromptCompleted()
       removeSaveCredentialsForm()
     } catch (error) {
       setErrorMessage(
@@ -411,6 +415,7 @@ export const PromptPassword = ({
         openInVault,
         sourceUrl: effectiveSourceUrl
       })
+      notifyPromptCompleted()
       removeSaveCredentialsForm()
     } catch (error) {
       setErrorMessage(
@@ -425,6 +430,7 @@ export const PromptPassword = ({
 
   const dismiss = async () => {
     markSavePromptDismissed(password)
+    notifyPromptCompleted()
     removeSaveCredentialsForm()
     await trpc.hideLoginCredentialsModal.mutate()
   }

@@ -45,6 +45,7 @@ let resolvedClassificationsByScope = new WeakMap<
 let autofilledLoginId: string | null = null
 let dismissedPromptPassword: string | null = null
 let activeHostLoginCredentials: ILoginSecret[] = []
+let onPromptCompleted: (() => void) | null = null
 
 export const isPasswordWebInputType = (
   kind: WebInputType | null | undefined
@@ -90,11 +91,23 @@ export const setActiveHostLoginCredentials = (logins: ILoginSecret[]) => {
 export const getActiveHostLoginCredentials = (): ILoginSecret[] =>
   activeHostLoginCredentials
 
+export const registerPromptCompletedHandler = (
+  handler: (() => void) | null
+) => {
+  onPromptCompleted = handler
+}
+
+export const notifyPromptCompleted = () => {
+  autofilledLoginId = null
+  onPromptCompleted?.()
+}
+
 export const clearPasswordCaptureSession = () => {
   resolvedClassificationsByScope = new WeakMap()
   autofilledLoginId = null
   dismissedPromptPassword = null
   activeHostLoginCredentials = []
+  onPromptCompleted = null
 }
 
 const findResolvedClassificationForElement = (

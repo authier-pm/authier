@@ -25,7 +25,9 @@ const createMockDeviceState = (overrides: Record<string, unknown> = {}) => {
     password: 'old-password',
     url: 'https://accounts.example.com',
     label: 'Work Account',
-    iconUrl: 'https://example.com/favicon.ico'
+    iconUrl: 'https://example.com/favicon.ico',
+    androidUri: 'android://hash@com.example.work',
+    iosUri: 'https://accounts.example.com/ios'
   }
   const stored = {
     id: 'secret-1',
@@ -81,11 +83,13 @@ describe('updateLoginSecret', () => {
       username: 'work@example.com'
     })
     const expectedPlain = JSON.stringify({
-      iconUrl: 'https://example.com/favicon.ico',
-      label: 'Work Account',
+      username: 'work@example.com',
       password: 'new-strong-password',
       url: 'https://accounts.example.com',
-      username: 'work@example.com'
+      label: 'Work Account',
+      iconUrl: 'https://example.com/favicon.ico',
+      androidUri: 'android://hash@com.example.work',
+      iosUri: 'https://accounts.example.com/ios'
     })
     expect(mocks.mutate).toHaveBeenCalledWith({
       mutation: UpdateEncryptedSecretDocument,
@@ -96,6 +100,16 @@ describe('updateLoginSecret', () => {
           kind: EncryptedSecretType.LOGIN_CREDENTIALS
         }
       }
+    })
+    const persisted = JSON.parse(stored.encrypted.replace(/^enc:/, ''))
+    expect(persisted).toEqual({
+      username: 'work@example.com',
+      password: 'new-strong-password',
+      url: 'https://accounts.example.com',
+      label: 'Work Account',
+      iconUrl: 'https://example.com/favicon.ico',
+      androidUri: 'android://hash@com.example.work',
+      iosUri: 'https://accounts.example.com/ios'
     })
     expect(stored.encrypted).toBe(`enc:${expectedPlain}`)
     expect(stored.version).toBe(4)

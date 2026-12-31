@@ -235,6 +235,41 @@ describe('showSavePromptIfAppropriate', () => {
     expect(mocks.renderSaveCredentialsForm).not.toHaveBeenCalled()
   })
 
+  it('ignores stale NEW_PASSWORD events from an earlier flow during a subsequent login', async () => {
+    setPage(
+      `<form id="login">
+        <input id="email" type="email" autocomplete="username" />
+        <input id="pw" type="password" autocomplete="current-password" />
+        <button type="submit">Sign in</button>
+      </form>`,
+      '/login'
+    )
+    const form = document.getElementById('login') as HTMLFormElement
+    ;(document.getElementById('email') as HTMLInputElement).value =
+      'personal@example.com'
+    ;(document.getElementById('pw') as HTMLInputElement).value =
+      'old-personal-pw'
+
+    await showSavePromptIfAppropriate(
+      { loginCredentials: [personal, work], totpSecrets: [] },
+      {
+        scope: form,
+        previousCapturedInputEvents: [
+          {
+            cssSelector: '#new-password',
+            domOrdinal: 0,
+            type: 'input',
+            kind: WebInputType.NEW_PASSWORD,
+            inputted: 'work-rotated-password'
+          }
+        ],
+        isExplicitSubmit: true
+      }
+    )
+
+    expect(mocks.renderSaveCredentialsForm).not.toHaveBeenCalled()
+  })
+
   it('restores a navigation-persisted update modal without re-persisting', () => {
     contentScriptRender({
       extensionDeviceReady: true,

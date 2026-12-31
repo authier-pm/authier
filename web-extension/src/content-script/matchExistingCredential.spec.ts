@@ -106,6 +106,52 @@ describe('matchExistingLoginCredentials', () => {
     })
   })
 
+  it('prefers autofilled secret ID and currentPassword over a scraped page email matching another saved account', () => {
+    const byAutofilled = matchExistingLoginCredentials([personal, work], {
+      username: 'personal@example.com',
+      usernameFromInput: false,
+      password: 'brand-new-work-pw',
+      currentPassword: 'old-work-pw',
+      formKind: PasswordFormKind.CHANGE_PASSWORD,
+      autofilledSecretId: work.id
+    })
+    expect(byAutofilled).toMatchObject({
+      action: 'update',
+      matchedSecret: work,
+      matchReason: 'autofilled',
+      username: 'work@example.com'
+    })
+
+    const byCurrentPassword = matchExistingLoginCredentials([personal, work], {
+      username: 'personal@example.com',
+      usernameFromInput: false,
+      password: 'brand-new-work-pw',
+      currentPassword: 'old-work-pw',
+      formKind: PasswordFormKind.CHANGE_PASSWORD
+    })
+    expect(byCurrentPassword).toMatchObject({
+      action: 'update',
+      matchedSecret: work,
+      matchReason: 'current-password',
+      username: 'work@example.com'
+    })
+  })
+
+  it('still uses a scraped page email as a fallback hint when no stronger credential signal exists', () => {
+    const plan = matchExistingLoginCredentials([personal, work], {
+      username: 'work@example.com',
+      usernameFromInput: false,
+      password: 'reset-work-pw',
+      formKind: PasswordFormKind.CHANGE_PASSWORD
+    })
+    expect(plan).toMatchObject({
+      action: 'update',
+      matchedSecret: work,
+      matchReason: 'username',
+      username: 'work@example.com'
+    })
+  })
+
   it('still matches by currentPassword when an unrelated page email was scraped from body text', () => {
     const plan = matchExistingLoginCredentials([personal, work], {
       username: 'support@otherdomain.org',

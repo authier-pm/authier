@@ -349,15 +349,26 @@ export const showSavePromptIfAppropriate = async (
   )
   const currentEvents = domRecorder.toJSON()
   const previousEvents = options.previousCapturedInputEvents ?? []
-  const combinedEvents: ICapturedInput[] = [...previousEvents, ...currentEvents]
 
-  const capturedPasswords = extractCapturedPasswords(combinedEvents, {
+  // Extract the password to save strictly from the active document's events so
+  // a prior page's NEW_PASSWORD or PASSWORD capture can never override a later
+  // login on the same site.
+  const capturedPasswords = extractCapturedPasswords(currentEvents, {
     formKind,
     hasEmptyVisibleConfirmation
   })
   if (!capturedPasswords.passwordToSave) {
     return
   }
+
+  // Carry over currentPassword from an earlier step ONLY when this step is a
+  // new-password capture that has no current-password input of its own.
+  const carriedCurrentPassword =
+    capturedPasswords.isNewPasswordCapture && !capturedPasswords.currentPassword
+      ? extractCapturedPasswords(previousEvents).currentPassword
+      : undefined
+  const currentPassword =
+    capturedPasswords.currentPassword ?? carriedCurrentPassword
 
   const usernameFromInput =
     domRecorder.getUsernameFromInputs() ??
@@ -374,7 +385,7 @@ export const showSavePromptIfAppropriate = async (
       username: capturedUsername,
       usernameFromInput: Boolean(usernameFromInput),
       password: capturedPasswords.passwordToSave,
-      currentPassword: capturedPasswords.currentPassword,
+      currentPassword,
       formKind,
       autofilledSecretId: options.autofilledSecretId ?? getAutofilledLoginId()
     }
@@ -394,7 +405,7 @@ export const showSavePromptIfAppropriate = async (
     await renderSaveCredentialsForm(
       plan.username,
       plan.password,
-      combinedEvents,
+      currentEvents,
       {
         mode: 'update',
         matchedSecretId: plan.matchedSecret.id,
@@ -408,15 +419,10 @@ export const showSavePromptIfAppropriate = async (
     return
   }
 
-  await renderSaveCredentialsForm(
-    plan.username,
-    plan.password,
-    combinedEvents,
-    {
-      mode: 'create',
-      currentPassword: plan.currentPassword,
-      sourceUrl: document.documentURI,
-      persist: true
-    }
-  )
+  await renderSaveCredentialsForm(plan.username, plan.password, currentEvents, {
+    mode: 'create',
+    currentPassword: plan.currentPassword,
+    sourceUrl: document.documentURI,
+    persist: true
+  })
 }

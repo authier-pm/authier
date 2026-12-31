@@ -56,20 +56,23 @@ export async function updateLoginSecret({
       throw new Error('This item is not a login credential.')
     }
 
-    const existing = loginCredentialsSchema.parse(
-      JSON.parse(await deviceState.decrypt(stored.encrypted))
+    const parsedJson: unknown = JSON.parse(
+      await deviceState.decrypt(stored.encrypted)
     )
+    const existing = loginCredentialsSchema.parse(parsedJson)
     if (!matchesCredentialHost(hostname, existing.url)) {
       throw new Error('This login does not belong to the current website.')
     }
 
+    const preservedFields =
+      typeof parsedJson === 'object' && parsedJson !== null ? parsedJson : {}
     const resolvedUsername =
       existing.username || username?.trim() || deviceState.email
     const updatedPayload = {
+      ...preservedFields,
+      ...existing,
       iconUrl: existing.iconUrl ?? null,
-      label: existing.label,
       password,
-      url: existing.url,
       username: resolvedUsername
     }
     const encrypted = await deviceState.encrypt(JSON.stringify(updatedPayload))

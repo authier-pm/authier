@@ -46,7 +46,7 @@ import {
   capturedInputsByDocument,
   capturedInputsByNavigation,
   clearAutofillStateForTab,
-  deletePendingSaveLoginModal,
+  clearCompletedCaptureState,
   setNavigationCapturedInputs,
   setPendingSaveLoginModal
 } from './autofillPageState'
@@ -238,7 +238,7 @@ const appRouter = tc.router({
         return false
       }
 
-      deletePendingSaveLoginModal(
+      clearCompletedCaptureState(
         ctx.autofillSender.navigationKey,
         ctx.autofillSender.key
       )
@@ -272,7 +272,7 @@ const appRouter = tc.router({
         url: effectiveUrl
       })
 
-      deletePendingSaveLoginModal(
+      clearCompletedCaptureState(
         ctx.autofillSender.navigationKey,
         ctx.autofillSender.key
       )
@@ -319,16 +319,11 @@ const appRouter = tc.router({
       })
       if (input.capturedInputEvents?.length) {
         capturedInputsByDocument.set(sender.key, input.capturedInputEvents)
-        setNavigationCapturedInputs(
-          sender.tabId,
-          sender.navigationKey,
-          input.capturedInputEvents
-        )
         void persistWebInputs(input.capturedInputEvents, sourceUrl)
       }
     }),
   hideLoginCredentialsModal: contentProcedure.mutation(async ({ ctx }) => {
-    deletePendingSaveLoginModal(
+    clearCompletedCaptureState(
       ctx.autofillSender.navigationKey,
       ctx.autofillSender.key
     )
