@@ -5,7 +5,15 @@ import browser from 'webextension-polyfill'
 
 import { ICapturedInput } from '../../background/backgroundPage'
 import { trpc } from '../connectTRPC'
-import { loginPrompt } from '../renderSaveCredentialsForm'
+import { markSavePromptDismissed } from '../passwordCapture'
+import {
+  removeSaveCredentialsForm,
+  type SaveCredentialsPromptCandidate
+} from '../renderSaveCredentialsForm'
+import type {
+  CredentialMatchReason,
+  CredentialPromptMode
+} from '../matchExistingCredential'
 import { authierOverlayBaseStyles } from './authierOverlayStyles'
 
 const savePromptStyles = `
@@ -21,7 +29,7 @@ const savePromptStyles = `
     position: fixed;
     right: 16px;
     top: 16px;
-    width: min(380px, calc(100vw - 32px));
+    width: min(392px, calc(100vw - 32px));
   }
 
   .authier-save-card__header {
@@ -73,7 +81,7 @@ const savePromptStyles = `
     align-items: center;
     display: grid;
     gap: 10px;
-    grid-template-columns: 70px minmax(0, 1fr) auto;
+    grid-template-columns: 92px minmax(0, 1fr) auto;
     min-height: 42px;
     padding: 8px 10px;
   }
@@ -86,6 +94,7 @@ const savePromptStyles = `
     color: #94a3b8;
     font-size: 12px;
     font-weight: 600;
+    white-space: nowrap;
   }
 
   .authier-save-card__value {
@@ -101,6 +110,28 @@ const savePromptStyles = `
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
       monospace;
     letter-spacing: 0.04em;
+  }
+
+  .authier-save-card__select {
+    appearance: auto;
+    background: #0f172a;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    color: #f8fafc;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    grid-column: 2 / span 2;
+    max-width: 100%;
+    min-width: 0;
+    padding: 5px 8px;
+    width: 100%;
+  }
+
+  .authier-save-card__select:focus-visible {
+    outline: 3px solid rgba(96, 165, 250, 0.45);
+    outline-offset: 1px;
   }
 
   .authier-save-card__reveal {
@@ -124,11 +155,55 @@ const savePromptStyles = `
     outline-offset: 1px;
   }
 
+  .authier-save-card__error {
+    color: #fca5a5;
+    font-size: 12px;
+    margin: 10px 2px 0;
+  }
+
   .authier-save-card__actions {
+    align-items: center;
     display: flex;
     gap: 8px;
     justify-content: flex-end;
     margin-top: 14px;
+  }
+
+  .authier-save-card__actions--split {
+    justify-content: space-between;
+  }
+
+  .authier-save-card__action-group {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+
+  .authier-save-card__link-button {
+    all: unset;
+    border-radius: 8px;
+    box-sizing: border-box;
+    color: #94a3b8;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 8px;
+    white-space: nowrap;
+  }
+
+  .authier-save-card__link-button:hover:not(:disabled) {
+    background: #1e293b;
+    color: #e2e8f0;
+  }
+
+  .authier-save-card__link-button:focus-visible {
+    outline: 3px solid rgba(96, 165, 250, 0.45);
+    outline-offset: 1px;
+  }
+
+  .authier-save-card__link-button:disabled {
+    cursor: default;
+    opacity: 0.62;
   }
 
   @media (max-width: 420px) {
@@ -142,8 +217,45 @@ const savePromptStyles = `
     .authier-save-card__actions {
       flex-wrap: wrap;
     }
+
+    .authier-save-card__action-group {
+      flex-wrap: wrap;
+    }
   }
 `
+
+const formatCandidateLabel = (candidate: SaveCredentialsPromptCandidate) => {
+  const normalizedLabel = candidate.label.trim()
+  if (
+    !normalizedLabel ||
+    normalizedLabel === candidate.username ||
+    normalizedLabel.startsWith(`${candidate.username} | `)
+  ) {
+    return candidate.username
+  }
+  return `${candidate.username} (${normalizedLabel})`
+}
+
+const getPromptSubtitle = (
+  isUpdateMode: boolean,
+  matchReason: CredentialMatchReason | undefined,
+  candidateCount: number
+) => {
+  if (!isUpdateMode) {
+    return 'Keep these credentials in your Authier vault.'
+  }
+  if (candidateCount > 1 && matchReason === 'host-candidates') {
+    return 'Choose which saved login to update in your Authier vault.'
+  }
+  return 'Replace the saved password for this login in your Authier vault.'
+}
+
+const getErrorMessage = (error: unknown, fallback: string) => {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message
+  }
+  return fallback
+}
 
 const CredentialRow = ({
   action,
@@ -170,49 +282,173 @@ const CredentialRow = ({
   </div>
 )
 
-/** A compact prompt for saving credentials to Authier. */
-export const PromptPassword = ({
-  username,
-  password,
-  inputEvents
+const AccountRow = ({
+  isUpdateMode,
+  usernameDisplay,
+  candidateSecrets,
+  selectedSecretId,
+  onSelectSecret
 }: {
+  isUpdateMode: boolean
+  usernameDisplay: string
+  candidateSecrets: SaveCredentialsPromptCandidate[]
+  selectedSecretId: string | null
+  onSelectSecret: (secretId: string) => void
+}) => {
+  if (isUpdateMode && candidateSecrets.length > 1) {
+    return (
+      <div className="authier-save-card__row">
+        <label
+          className="authier-save-card__label"
+          htmlFor="authier-account-select"
+        >
+          Account
+        </label>
+        <select
+          aria-label="Account to update"
+          className="authier-save-card__select"
+          id="authier-account-select"
+          onChange={(event) => onSelectSecret(event.currentTarget.value)}
+          value={selectedSecretId ?? candidateSecrets[0].id}
+        >
+          {candidateSecrets.map((candidate) => (
+            <option key={candidate.id} value={candidate.id}>
+              {formatCandidateLabel(candidate)}
+            </option>
+          ))}
+        </select>
+      </div>
+    )
+  }
+
+  return (
+    <CredentialRow
+      label={isUpdateMode ? 'Account' : 'Username'}
+      value={usernameDisplay}
+    />
+  )
+}
+
+export interface PromptPasswordProps {
   username: string | null
   password: string
+  mode?: CredentialPromptMode
+  matchedSecretId?: string | null
+  candidateSecrets?: SaveCredentialsPromptCandidate[]
+  matchReason?: CredentialMatchReason
+  sourceUrl?: string
   inputEvents: {
     capturedInputEvents: ICapturedInput[]
     inputsUrl: string
   }
-}) => {
-  const [isHidden, setIsHidden] = useState(true)
-  const [isSaving, setIsSaving] = useState(false)
-  const usernameDisplay = username ?? 'Not captured'
+}
 
-  const addCredential = async (openInVault = false) => {
-    await trpc.addLoginCredentials.mutate({
-      capturedInputEvents: inputEvents.capturedInputEvents,
-      openInVault,
-      username,
-      password
-    })
+/** A compact prompt for saving or updating credentials in Authier. */
+export const PromptPassword = ({
+  username,
+  password,
+  mode = 'create',
+  matchedSecretId = null,
+  candidateSecrets = [],
+  matchReason,
+  sourceUrl,
+  inputEvents
+}: PromptPasswordProps) => {
+  const [isHidden, setIsHidden] = useState(true)
+  const [busyAction, setBusyAction] = useState<
+    'primary' | 'edit' | 'save-as-new' | null
+  >(null)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [selectedSecretId, setSelectedSecretId] = useState<string | null>(
+    matchedSecretId ?? candidateSecrets[0]?.id ?? null
+  )
+
+  const isUpdateMode = mode === 'update' && Boolean(selectedSecretId)
+  const selectedCandidate = candidateSecrets.find(
+    (candidate) => candidate.id === selectedSecretId
+  )
+  const resolvedUsername = selectedCandidate?.username ?? username
+  const usernameDisplay = resolvedUsername ?? 'Not captured'
+  const effectiveSourceUrl = sourceUrl ?? inputEvents.inputsUrl
+  const isBusy = busyAction !== null
+
+  const saveNewCredential = async (
+    openInVault: boolean,
+    action: 'primary' | 'edit' | 'save-as-new'
+  ) => {
+    setBusyAction(action)
+    setErrorMessage(null)
+    try {
+      await trpc.addLoginCredentials.mutate({
+        capturedInputEvents: inputEvents.capturedInputEvents,
+        openInVault,
+        username: isUpdateMode ? resolvedUsername : username,
+        password,
+        sourceUrl: effectiveSourceUrl
+      })
+      removeSaveCredentialsForm()
+    } catch (error) {
+      setErrorMessage(
+        getErrorMessage(error, 'Could not save this login. Please try again.')
+      )
+      setBusyAction(null)
+    }
   }
 
-  const saveCredential = async (openInVault = false) => {
-    setIsSaving(true)
-    await addCredential(openInVault)
-    loginPrompt?.remove()
-    setIsSaving(false)
+  const updateExistingCredential = async (
+    openInVault: boolean,
+    action: 'primary' | 'edit'
+  ) => {
+    if (!selectedSecretId) return
+    setBusyAction(action)
+    setErrorMessage(null)
+    try {
+      await trpc.updateLoginCredentials.mutate({
+        secretId: selectedSecretId,
+        username: resolvedUsername,
+        password,
+        capturedInputEvents: inputEvents.capturedInputEvents,
+        openInVault,
+        sourceUrl: effectiveSourceUrl
+      })
+      removeSaveCredentialsForm()
+    } catch (error) {
+      setErrorMessage(
+        getErrorMessage(
+          error,
+          'Could not update this login. Please try again or save as new.'
+        )
+      )
+      setBusyAction(null)
+    }
   }
 
   const dismiss = async () => {
-    loginPrompt?.remove()
+    markSavePromptDismissed(password)
+    removeSaveCredentialsForm()
     await trpc.hideLoginCredentialsModal.mutate()
   }
+
+  const dialogLabel = isUpdateMode
+    ? 'Update login in Authier'
+    : 'Save login to Authier'
+  const title = isUpdateMode ? 'Update password?' : 'Save this login?'
+  const subtitle = getPromptSubtitle(
+    isUpdateMode,
+    matchReason,
+    candidateSecrets.length
+  )
+  const passwordLabel = isUpdateMode ? 'New password' : 'Password'
+  const primaryIdleLabel = isUpdateMode ? 'Update' : 'Save'
+  const primaryBusyLabel = isUpdateMode ? 'Updating…' : 'Saving…'
+  const primaryLabel =
+    busyAction === 'primary' ? primaryBusyLabel : primaryIdleLabel
 
   return (
     <>
       <style>{savePromptStyles}</style>
       <section
-        aria-label="Save login to Authier"
+        aria-label={dialogLabel}
         className="authier-save-card authier-surface"
         role="dialog"
       >
@@ -223,13 +459,15 @@ export const PromptPassword = ({
             src={browser.runtime.getURL('icon-128.png')}
           />
           <div className="authier-save-card__title-group">
-            <h2 className="authier-save-card__title">Save this login?</h2>
-            <p className="authier-save-card__subtitle">
-              Keep these credentials in your Authier vault.
-            </p>
+            <h2 className="authier-save-card__title">{title}</h2>
+            <p className="authier-save-card__subtitle">{subtitle}</p>
           </div>
           <button
-            aria-label="Dismiss save login prompt"
+            aria-label={
+              isUpdateMode
+                ? 'Dismiss update password prompt'
+                : 'Dismiss save login prompt'
+            }
             className="authier-icon-button"
             onClick={dismiss}
             type="button"
@@ -239,7 +477,16 @@ export const PromptPassword = ({
         </header>
 
         <div className="authier-save-card__credentials">
-          <CredentialRow label="Username" value={usernameDisplay} />
+          <AccountRow
+            candidateSecrets={candidateSecrets}
+            isUpdateMode={isUpdateMode}
+            onSelectSecret={(nextId) => {
+              setSelectedSecretId(nextId)
+              setErrorMessage(null)
+            }}
+            selectedSecretId={selectedSecretId}
+            usernameDisplay={usernameDisplay}
+          />
           <CredentialRow
             action={
               <button
@@ -251,30 +498,71 @@ export const PromptPassword = ({
                 {isHidden ? 'Show' : 'Hide'}
               </button>
             }
-            label="Password"
+            label={passwordLabel}
             password
             value={isHidden ? '•'.repeat(password.length) : password}
           />
         </div>
 
-        <div className="authier-save-card__actions">
-          <button
-            className="authier-button authier-button--secondary"
-            disabled={isSaving}
-            onClick={() => saveCredential(true)}
-            type="button"
+        {errorMessage ? (
+          <p
+            aria-live="polite"
+            className="authier-save-card__error"
+            role="alert"
           >
-            Save &amp; edit
-          </button>
-          <button
-            className="authier-button authier-button--primary"
-            disabled={isSaving}
-            onClick={() => saveCredential()}
-            type="button"
-          >
-            {isSaving ? 'Saving…' : 'Save'}
-          </button>
-        </div>
+            {errorMessage}
+          </p>
+        ) : null}
+
+        {isUpdateMode ? (
+          <div className="authier-save-card__actions authier-save-card__actions--split">
+            <button
+              className="authier-save-card__link-button"
+              disabled={isBusy}
+              onClick={() => saveNewCredential(false, 'save-as-new')}
+              type="button"
+            >
+              {busyAction === 'save-as-new' ? 'Saving…' : 'Save as new'}
+            </button>
+            <div className="authier-save-card__action-group">
+              <button
+                className="authier-button authier-button--secondary"
+                disabled={isBusy}
+                onClick={() => updateExistingCredential(true, 'edit')}
+                type="button"
+              >
+                Update &amp; edit
+              </button>
+              <button
+                className="authier-button authier-button--primary"
+                disabled={isBusy}
+                onClick={() => updateExistingCredential(false, 'primary')}
+                type="button"
+              >
+                {primaryLabel}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="authier-save-card__actions">
+            <button
+              className="authier-button authier-button--secondary"
+              disabled={isBusy}
+              onClick={() => saveNewCredential(true, 'edit')}
+              type="button"
+            >
+              Save &amp; edit
+            </button>
+            <button
+              className="authier-button authier-button--primary"
+              disabled={isBusy}
+              onClick={() => saveNewCredential(false, 'primary')}
+              type="button"
+            >
+              {primaryLabel}
+            </button>
+          </div>
+        )}
       </section>
     </>
   )

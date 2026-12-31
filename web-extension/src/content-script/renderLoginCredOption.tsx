@@ -34,7 +34,7 @@ export function renderLoginCredOption(props: PromptPasswordOptionProps) {
       container={promptOption}
       onSelectLogin={(loginCredential) => {
         if (signal.aborted) return
-        resetAutofillStateForThisPage()
+        resetAutofillStateForThisPage({ preserveGeneratedPasswords: true })
         autofill(
           {
             secretsForHost: {

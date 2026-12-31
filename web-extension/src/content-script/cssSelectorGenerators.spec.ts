@@ -1,4 +1,7 @@
-import { generateQuerySelectorForOrphanedElement } from './cssSelectorGenerators'
+import {
+  generateQuerySelectorForOrphanedElement,
+  getSelectorForElement
+} from './cssSelectorGenerators'
 
 describe('generateQuerySelectorForOrphanedElement', () => {
   it('should generate selector with className when available', () => {
@@ -63,5 +66,23 @@ describe('generateQuerySelectorForOrphanedElement', () => {
     } as any)
 
     expect(res).toEqual('INPUT[type="text"][autocomplete="email"]')
+  })
+})
+
+describe('getSelectorForElement', () => {
+  it('resolves a connected form without an autocomplete attribute even when the DOM property defaults to "on"', () => {
+    document.body.innerHTML =
+      '<form class="mx-auto grid gap-5"><input type="password" /></form>'
+    const form = document.querySelector('form') as HTMLFormElement
+    // Chromium reflects HTMLFormElement.autocomplete as "on" even when absent as an attribute.
+    Object.defineProperty(form, 'autocomplete', {
+      value: 'on',
+      configurable: true
+    })
+
+    expect(getSelectorForElement(form)).toEqual({
+      css: 'form[class="mx-auto grid gap-5"]',
+      domOrdinal: 0
+    })
   })
 })

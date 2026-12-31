@@ -6,9 +6,14 @@ import { getAutofillSender } from './autofillSender'
 import { getContentScriptInitialState } from './getContentScriptInitialState'
 import {
   capturedInputsByDocument,
+  capturedInputsByNavigation,
   saveLoginModalsStates,
-  clearAutofillPageState
+  clearAutofillPageState,
+  PENDING_SAVE_MODAL_TTL_MS,
+  setPendingSaveLoginModal,
+  setNavigationCapturedInputs
 } from './autofillPageState'
+import { getNavigationStateKey } from './autofillSender'
 
 const { session, device, preference, decrypt } = vi.hoisted(() => {
   const decrypt = vi.fn()
@@ -237,4 +242,136 @@ it('keeps a pending login on its origin when the browser has no document ids', a
   expect(await stateAt('https://example.com/welcome')).toEqual(pending)
   expect(await stateAt('http://example.com/login')).toBeUndefined()
   expect(await stateAt('https://unrelated.example.net/')).toBeUndefined()
+})
+
+describe('navigation-surviving password change prompts', () => {
+  it('survives a full-page reload with a new Chromium documentId and same-site HTTPS subdomain redirect', async () => {
+    const navKey = getNavigationStateKey(
+      9,
+      'https://accounts.example.com/settings/password'
+    )!
+    const pending = {
+      username: 'test@example.com',
+      password: 'new-rotated-password',
+      currentPassword: 'synthetic-password',
+      mode: 'update' as const,
+      matchedSecretId: login.id,
+      sourceUrl: 'https://accounts.example.com/settings/password'
+    }
+    setPendingSaveLoginModal(9, navKey, pending)
+    setNavigationCapturedInputs(9, navKey, [])
+
+    const afterReload = await getContentScriptInitialState(
+      'https://accounts.example.com/settings/done',
+      9,
+      '9:fresh-chromium-doc-2:https://accounts.example.com',
+      true
+    )
+    expect(afterReload.saveLoginModalsState).toMatchObject(pending)
+    expect(afterReload.previousCapturedInputEvents).toEqual([])
+
+    const afterSubdomainRedirect = await getContentScriptInitialState(
+      'https://app.example.com/dashboard',
+      9,
+      '9:fresh-chromium-doc-3:https://app.example.com',
+      true
+    )
+    expect(afterSubdomainRedirect.saveLoginModalsState).toMatchObject(pending)
+  })
+
+  it('never leaks across tabs, subframes, private suffixes, scheme downgrades, or other sites', async () => {
+    const navKey = getNavigationStateKey(
+      9,
+      'https://alice.github.io/settings/password'
+    )!
+    const pending = {
+      username: 'alice@example.com',
+      password: 'rotated-password',
+      mode: 'update' as const,
+      matchedSecretId: login.id
+    }
+    setPendingSaveLoginModal(9, navKey, pending)
+
+    // Different tab on the exact same URL gets nothing.
+    expect(
+      (
+        await getContentScriptInitialState(
+          'https://alice.github.io/settings/done',
+          10,
+          '10:doc-1:https://alice.github.io',
+          true
+        )
+      ).saveLoginModalsState
+    ).toBeUndefined()
+
+    // Subframe on the same tab & origin gets nothing.
+    expect(
+      (
+        await getContentScriptInitialState(
+          'https://alice.github.io/settings/done',
+          9,
+          '9:iframe-doc:https://alice.github.io',
+          false
+        )
+      ).saveLoginModalsState
+    ).toBeUndefined()
+
+    // Sibling private-suffix tenant gets nothing AND clears the old tab state.
+    expect(
+      (
+        await getContentScriptInitialState(
+          'https://bob.github.io/settings/done',
+          9,
+          '9:doc-2:https://bob.github.io',
+          true
+        )
+      ).saveLoginModalsState
+    ).toBeUndefined()
+    expect(saveLoginModalsStates.size).toBe(0)
+    expect(capturedInputsByNavigation.size).toBe(0)
+  })
+
+  it('drops expired prompts and prompts whose secret already holds the new password', async () => {
+    const navKey = getNavigationStateKey(9, 'https://example.com/settings')!
+    setPendingSaveLoginModal(
+      9,
+      navKey,
+      {
+        username: 'test@example.com',
+        password: 'expired-password',
+        mode: 'update',
+        matchedSecretId: login.id,
+        createdAt: Date.now() - PENDING_SAVE_MODAL_TTL_MS - 1_000
+      },
+      Date.now()
+    )
+    expect(
+      (
+        await getContentScriptInitialState(
+          'https://example.com/done',
+          9,
+          '9:doc-2:https://example.com',
+          true
+        )
+      ).saveLoginModalsState
+    ).toBeUndefined()
+
+    // Already synced with the same password -> cleared automatically.
+    setPendingSaveLoginModal(9, navKey, {
+      username: 'test@example.com',
+      password: 'synthetic-password',
+      mode: 'update',
+      matchedSecretId: login.id
+    })
+    expect(
+      (
+        await getContentScriptInitialState(
+          'https://example.com/done',
+          9,
+          '9:doc-3:https://example.com',
+          true
+        )
+      ).saveLoginModalsState
+    ).toBeUndefined()
+  })
 })

@@ -18,9 +18,29 @@ export const contentScriptContextSchema = z.object({
   openInVault: z.boolean()
 })
 
+export const saveLoginModalModeSchema = z.enum(['create', 'update'])
+
+export const saveLoginModalMatchReasonSchema = z.enum([
+  'autofilled',
+  'username',
+  'current-password',
+  'single-host-login',
+  'host-candidates'
+])
+
 export const loginCredentialSchema = z.object({
   username: z.string().nullable(),
   password: z.string()
+})
+
+export const saveLoginModalStateSchema = loginCredentialSchema.extend({
+  currentPassword: z.string().optional(),
+  mode: saveLoginModalModeSchema.optional(),
+  matchedSecretId: z.string().nullable().optional(),
+  matchReason: saveLoginModalMatchReasonSchema.optional(),
+  sourceUrl: z.string().url().optional(),
+  capturedInputEvents: z.array(capturedInputSchema).optional(),
+  createdAt: z.number().optional()
 })
 
 export const loginDraftSchema = z.object({
@@ -31,7 +51,16 @@ export const loginDraftSchema = z.object({
 export const loginCredentialsFromContentScriptSchema =
   contentScriptContextSchema.extend({
     username: z.string().nullable(),
-    password: z.string()
+    password: z.string(),
+    sourceUrl: z.string().url().optional()
+  })
+
+export const updateLoginCredentialsFromContentScriptSchema =
+  contentScriptContextSchema.extend({
+    secretId: z.string().min(1),
+    username: z.string().nullable().optional(),
+    password: z.string().min(1),
+    sourceUrl: z.string().url().optional()
   })
 
 export const encryptedDataSchema = loginCredentialSchema.extend({
@@ -102,6 +131,8 @@ export const payloadSchema = z.union([
   settingsSchema,
   backgroundStateSerializableLockedSchema,
   loginCredentialsFromContentScriptSchema,
+  updateLoginCredentialsFromContentScriptSchema,
+  saveLoginModalStateSchema,
   encryptedDataSchema,
   loginCredentialSchema,
   contentScriptContextSchema
