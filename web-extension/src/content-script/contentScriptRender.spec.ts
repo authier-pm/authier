@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -15,9 +16,12 @@ import type { ILoginSecret } from '@src/util/useDeviceState'
 import { resetLanguageCache } from './classifyPasswordForm'
 import { clearPasswordCaptureSession } from './passwordCapture'
 import { domRecorder } from './contentScript'
+import { trpc } from './connectTRPC'
 import {
   contentScriptRender,
-  showSavePromptIfAppropriate
+  recordInputs,
+  showSavePromptIfAppropriate,
+  stopRecordingInputs
 } from './contentScriptRender'
 
 const mocks = vi.hoisted(() => ({
@@ -44,6 +48,11 @@ vi.mock('./isElementInViewport', () => ({
   isElementRendered: (el: HTMLElement) => el.isConnected,
   isElementInViewport: () => true,
   isHidden: () => false
+}))
+vi.mock('./renderToast', () => ({ renderToast: vi.fn(), recordDiv: null }))
+vi.mock('./renderItemPopup', () => ({
+  renderItemPopup: vi.fn(),
+  removeItemPopup: vi.fn()
 }))
 
 const originalLocation = { ...window.location }
@@ -303,5 +312,40 @@ describe('showSavePromptIfAppropriate', () => {
         ]
       })
     )
+  })
+})
+
+describe('recordInputs', () => {
+  afterEach(() => {
+    stopRecordingInputs()
+    vi.restoreAllMocks()
+  })
+
+  it('saves after two text or password clicks, ignoring other targets', () => {
+    const addInputEvent = vi.spyOn(domRecorder, 'addInputEvent')
+    const text = document.createElement('input')
+    const password = document.createElement('input')
+    password.type = 'password'
+    const email = document.createElement('input')
+    email.type = 'email'
+    const div = Object.assign(document.createElement('div'), { type: 'text' })
+    document.body.append(text, div, email, password)
+
+    recordInputs(
+      new KeyboardEvent('keydown', { key: 'q', ctrlKey: true, shiftKey: true })
+    )
+    text.click()
+    div.click()
+    email.click()
+
+    expect(addInputEvent).toHaveBeenCalledTimes(1)
+    expect(addInputEvent.mock.calls[0][0].element).toBe(text)
+    expect(trpc.saveCapturedInputEvents.mutate).not.toHaveBeenCalled()
+
+    password.click()
+
+    expect(addInputEvent).toHaveBeenCalledTimes(2)
+    expect(addInputEvent.mock.calls[1][0].element).toBe(password)
+    expect(trpc.saveCapturedInputEvents.mutate).toHaveBeenCalledTimes(1)
   })
 })
