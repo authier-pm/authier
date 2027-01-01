@@ -53,6 +53,19 @@ const loginForm = `
     <button type="submit">Sign in</button>
   </form>`
 
+const changePasswordForm = `
+  <header><a href="/logout">Log out</a></header>
+  <h2>Change password</h2>
+  <form action="/settings/done" method="GET">
+    <label>Current password <input id="current" type="password" autocomplete="current-password"></label>
+    <label>New password <input id="next" type="password" autocomplete="new-password"></label>
+    <label>Confirm password <input id="confirm" type="password" autocomplete="new-password"></label>
+    <button type="submit">Update password</button>
+  </form>`
+
+const changePasswordDone = `
+  <main><h1>Password changed</h1><p>Done.</p></main>`
+
 const html = (body: string) => `<!doctype html><html><head>
   <title>Security regression fixture</title>
   <style>body { margin: 30px; } input { display: block; width: 220px; height: 30px; }
@@ -116,11 +129,15 @@ const test = base.extend<{ vaultLogins: Login[]; vaultBrowser: VaultBrowser }>({
           localOrigin
         ].includes(url.origin)
       ) {
-        const body =
-          url.pathname === '/frames'
-            ? `<iframe title="Trusted login" src="${trustedOrigin}/login"></iframe>
+        let body = loginForm
+        if (url.pathname === '/frames') {
+          body = `<iframe title="Trusted login" src="${trustedOrigin}/login"></iframe>
                <iframe title="Foreign login" src="${foreignOrigin}/login"></iframe>`
-            : loginForm
+        } else if (url.pathname === '/settings/password') {
+          body = changePasswordForm
+        } else if (url.pathname === '/settings/done') {
+          body = changePasswordDone
+        }
         return route.fulfill({ contentType: 'text/html', body: html(body) })
       }
       return route.fulfill({
@@ -305,4 +322,36 @@ test.describe('plain-http pages', () => {
       await expect(page.locator('.authier-dropdown-content a')).toHaveCount(0)
     }
   })
+})
+
+test('preserves a password-change update prompt across full navigation on the same site and clears it on cross-site navigation', async ({
+  vaultBrowser
+}) => {
+  const page = await vaultBrowser.context.newPage()
+  await page.goto(`${trustedOrigin}/settings/password`)
+
+  // Change-password forms must never be auto-filled silently.
+  await page.waitForTimeout(400)
+  await expect(page.locator('#current')).toHaveValue('')
+  await expect(page.locator('#next')).toHaveValue('')
+
+  await page.locator('#next').fill('rotated-extension-password')
+  await page.locator('#confirm').fill('rotated-extension-password')
+  await page.locator('#current').fill(savedPassword)
+
+  await Promise.all([
+    page.waitForURL(/https:\/\/mail\.example\.com\/settings\/done/),
+    page.getByRole('button', { name: 'Update password' }).click()
+  ])
+
+  await expect(page.locator('#authier-save-prompt')).toBeAttached()
+
+  // Navigating away to a foreign origin must never show or retain the prompt.
+  await page.goto(`${foreignOrigin}/login`)
+  await page.waitForTimeout(400)
+  await expect(page.locator('#authier-save-prompt')).toHaveCount(0)
+
+  await page.goto(`${trustedOrigin}/settings/done`)
+  await page.waitForTimeout(400)
+  await expect(page.locator('#authier-save-prompt')).toHaveCount(0)
 })

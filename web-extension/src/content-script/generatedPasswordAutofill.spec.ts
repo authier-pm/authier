@@ -1,11 +1,15 @@
 import browser from 'webextension-polyfill'
 import { GENERATED_PASSWORD_HISTORY_STORAGE_KEY } from '@src/util/generatedPasswordHistory'
-import { WebInputType } from '@shared/generated/graphqlBaseTypes'
+import {
+  EncryptedSecretType,
+  WebInputType
+} from '@shared/generated/graphqlBaseTypes'
 import {
   fillGeneratedPasswordIntoInput,
   handleGeneratedPasswordAutofill,
   resetAutofillStateForThisPage
 } from './autofill'
+import { clearPasswordCaptureSession } from './passwordCapture'
 
 const {
   renderSaveCredentialsForm,
@@ -69,6 +73,7 @@ describe('handleGeneratedPasswordAutofill', () => {
     toJSON.mockReset()
     toJSON.mockReturnValue([])
     saveCapturedInputEvents.mockClear()
+    clearPasswordCaptureSession()
 
     vi.mocked(browser.storage.local.get).mockImplementation(async (key) => {
       if (typeof key === 'string') {
@@ -151,7 +156,7 @@ describe('handleGeneratedPasswordAutofill', () => {
       expect.objectContaining({
         element: passwordInput,
         inputted: 'generated-password',
-        kind: WebInputType.PASSWORD
+        kind: WebInputType.NEW_PASSWORD
       })
     )
     expect(saveCapturedInputEvents).toHaveBeenCalledWith({
@@ -161,6 +166,86 @@ describe('handleGeneratedPasswordAutofill', () => {
     expect(renderSaveCredentialsForm).toHaveBeenCalledWith(
       'person@example.com',
       'generated-password'
+    )
+  })
+
+  it('matches an existing login by current password and opens the prompt in update mode on change-password forms', async () => {
+    Object.assign(window.location, {
+      href: 'https://example.com/settings/security',
+      hostname: 'example.com',
+      pathname: '/settings/security'
+    })
+    document.body.innerHTML = `<form>
+      <input id="current" type="password" autocomplete="current-password" value="old-work-password" />
+      <input id="new" type="password" autocomplete="new-password" value="generated-password" />
+      <input id="confirm" type="password" autocomplete="new-password" value="generated-password" />
+    </form>`
+    const existingLogins = [
+      {
+        id: 'secret-personal',
+        kind: EncryptedSecretType.LOGIN_CREDENTIALS,
+        encrypted: 'enc-1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        loginCredentials: {
+          username: 'personal@example.com',
+          password: 'old-personal-password',
+          url: 'example.com',
+          label: 'Personal',
+          iconUrl: null
+        }
+      },
+      {
+        id: 'secret-work',
+        kind: EncryptedSecretType.LOGIN_CREDENTIALS,
+        encrypted: 'enc-2',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        loginCredentials: {
+          username: 'work@example.com',
+          password: 'old-work-password',
+          url: 'example.com',
+          label: 'Work',
+          iconUrl: null
+        }
+      }
+    ]
+
+    await handleGeneratedPasswordAutofill('generated-password', {
+      passwordInput: document.getElementById('new') as HTMLInputElement,
+      showSavePrompt: true,
+      existingLogins
+    })
+
+    expect(addInputEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        element: document.getElementById('current'),
+        inputted: 'old-work-password',
+        kind: WebInputType.PASSWORD
+      })
+    )
+    expect(addInputEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        element: document.getElementById('new'),
+        inputted: 'generated-password',
+        kind: WebInputType.NEW_PASSWORD
+      })
+    )
+    expect(addInputEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        element: document.getElementById('confirm'),
+        inputted: 'generated-password',
+        kind: WebInputType.NEW_PASSWORD_CONFIRMATION
+      })
+    )
+    expect(renderSaveCredentialsForm).toHaveBeenCalledWith(
+      'work@example.com',
+      'generated-password',
+      [],
+      expect.objectContaining({
+        mode: 'update',
+        matchedSecretId: 'secret-work',
+        matchReason: 'current-password',
+        currentPassword: 'old-work-password'
+      })
     )
   })
 

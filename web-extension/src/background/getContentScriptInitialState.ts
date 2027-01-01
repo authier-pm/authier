@@ -1,6 +1,12 @@
 import { IInitStateRes } from '@src/content-script/contentScript'
+import type { ISaveLoginModalState } from './chromeRuntimeListener'
 import { EncryptedSecretType } from '../../../shared/generated/graphqlBaseTypes'
-import { saveLoginModalsStates } from './autofillPageState'
+import {
+  capturedInputsByNavigation,
+  clearNavigationStateForOtherSites,
+  deletePendingSaveLoginModal,
+  getPendingSaveLoginModal
+} from './autofillPageState'
 import { SecretTypeUnion, device } from './ExtensionDevice'
 import { ILoginSecret, ITOTPSecret } from '@src/util/useDeviceState'
 
@@ -10,7 +16,7 @@ import { isAutofillForbiddenForUrl } from '@shared/autofillForbiddenUrlPatterns'
 import { getWebInputsForUrl } from './getWebInputsForUrl'
 import { isAutofillPausedForPage } from './autofillPagePause'
 import { getAutofillCredentialsEnabled } from '@src/util/autofillCredentialsPreference'
-import { isSecureContextUrl } from './autofillSender'
+import { getNavigationStateKey, isSecureContextUrl } from './autofillSender'
 const log = debug('au:getContentScriptInitialState')
 
 const byMostRecentUse = (a: SecretTypeUnion, b: SecretTypeUnion) =>
@@ -20,7 +26,8 @@ const byMostRecentUse = (a: SecretTypeUnion, b: SecretTypeUnion) =>
 export const getContentScriptInitialState = async (
   tabUrl: string,
   currentTabId: number,
-  documentKey = `${currentTabId}:0`
+  documentKey = `${currentTabId}:0`,
+  isTopFrame = true
 ): Promise<IInitStateRes> => {
   if (!(await device.ensureUnlocked())) return emptyContentScriptState()
   const session = device.state
@@ -134,6 +141,38 @@ export const getContentScriptInitialState = async (
   )
     return { ...emptyContentScriptState(), extensionDeviceReady: true }
 
+  const navigationKey = currentTabId
+    ? getNavigationStateKey(currentTabId, tabUrl)
+    : null
+
+  let saveLoginModalsState: ISaveLoginModalState | undefined
+  if (currentTabId && isTopFrame) {
+    clearNavigationStateForOtherSites(currentTabId, navigationKey, documentKey)
+    const pendingModal = getPendingSaveLoginModal(navigationKey, documentKey)
+    if (pendingModal) {
+      const insecureUpdate =
+        pendingModal.mode === 'update' && !isSecureContextUrl(tabUrl)
+      const alreadySyncedUpdate =
+        pendingModal.mode === 'update' &&
+        Boolean(pendingModal.matchedSecretId) &&
+        loginCredentialsForHost.some(
+          (secret) =>
+            secret.id === pendingModal.matchedSecretId &&
+            secret.loginCredentials.password === pendingModal.password
+        )
+      if (insecureUpdate || alreadySyncedUpdate) {
+        deletePendingSaveLoginModal(navigationKey, documentKey)
+      } else {
+        saveLoginModalsState = pendingModal
+      }
+    }
+  }
+
+  const previousCapturedInputEvents =
+    currentTabId && isTopFrame && navigationKey
+      ? capturedInputsByNavigation.get(navigationKey)
+      : undefined
+
   return {
     extensionDeviceReady: !!session?.masterEncryptionKey,
     //TODO: Add autofill for TOTP
@@ -153,9 +192,8 @@ export const getContentScriptInitialState = async (
       loginCredentials: loginCredentialsForHost,
       totpSecrets: totpSecretsForHost
     },
-    saveLoginModalsState: currentTabId
-      ? saveLoginModalsStates.get(documentKey)
-      : null
+    saveLoginModalsState,
+    previousCapturedInputEvents
   }
 }
 

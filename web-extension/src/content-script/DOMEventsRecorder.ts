@@ -1,6 +1,12 @@
 import { WebInputType } from '../../../shared/generated/graphqlBaseTypes'
 import { ICapturedInput } from '../background/backgroundPage'
 import { getSelectorForElement } from './cssSelectorGenerators'
+import type { PasswordFormKind } from './classifyPasswordForm'
+import {
+  extractCapturedPasswords,
+  isPasswordWebInputType,
+  type CapturedPasswordFields
+} from './passwordCapture'
 
 export interface IInputRecord {
   element: HTMLInputElement | HTMLFormElement
@@ -28,7 +34,10 @@ export const getUsernameFromCapturedInputs = (
   capturedInputEvents: UsernameCandidate[]
 ) => {
   const nonPasswordInputs = capturedInputEvents
-    .filter(({ kind }) => kind !== WebInputType.PASSWORD)
+    .filter(
+      ({ kind }) =>
+        !isPasswordWebInputType(kind) && kind !== WebInputType.SUBMIT_BUTTON
+    )
     .map(({ inputted }) => normalizeInputtedValue(inputted))
     .filter((inputted): inputted is string => Boolean(inputted))
 
@@ -44,9 +53,12 @@ export const getUsernameFromCapturedInputs = (
 }
 
 export const getSingleVisibleEmailFromPage = (
-  pageText: string,
+  pageText: string | null | undefined,
   hostname: string
 ) => {
+  if (!pageText) {
+    return undefined
+  }
   const currentHostname = hostname.replace('www.', '')
   const matchedEmailsInText = [
     ...new Set(
@@ -96,7 +108,7 @@ export class DOMEventsRecorder {
         const nextEvent = this.capturedInputEvents[i + 1]
 
         if (kind === null) {
-          const nextEventIsPassword = nextEvent?.kind === WebInputType.PASSWORD
+          const nextEventIsPassword = isPasswordWebInputType(nextEvent?.kind)
           const eventType = nextEventIsPassword
             ? 'inferred-username'
             : 'unknown'
@@ -115,6 +127,12 @@ export class DOMEventsRecorder {
     return json.filter(({ kind }) => kind !== null) as ICapturedInput[]
   }
 
+  getUsernameFromInputs(): string | undefined {
+    return getUsernameFromCapturedInputs(
+      this.capturedInputEvents.filter(({ eventType: type }) => type === 'input')
+    )
+  }
+
   /**
    * Returns the username based on the following priority:
    * 1. If user filled in any non-password input before the password, use that input's value
@@ -122,9 +140,7 @@ export class DOMEventsRecorder {
    * 3. Fallback to the last non-password input
    */
   getUsername(): string | undefined {
-    const usernameFromInputs = getUsernameFromCapturedInputs(
-      this.capturedInputEvents.filter(({ eventType: type }) => type === 'input')
-    )
+    const usernameFromInputs = this.getUsernameFromInputs()
     if (usernameFromInputs) {
       return usernameFromInputs
     }
@@ -136,12 +152,27 @@ export class DOMEventsRecorder {
     )
   }
 
-  getPassword(): string | undefined {
-    const inputEvents = this.capturedInputEvents.filter(
-      ({ eventType, kind }) =>
-        eventType === 'input' && kind === WebInputType.PASSWORD
-    )
-    return inputEvents[inputEvents.length - 1]?.inputted
+  getCapturedPasswords(options?: {
+    formKind?: PasswordFormKind
+    hasEmptyVisibleConfirmation?: boolean
+  }): CapturedPasswordFields {
+    return extractCapturedPasswords(this.capturedInputEvents, options)
+  }
+
+  getCurrentPassword(): string | undefined {
+    return this.getCapturedPasswords().currentPassword
+  }
+
+  getNewPassword(): string | undefined {
+    const { newPassword, confirmationPassword } = this.getCapturedPasswords()
+    return newPassword ?? confirmationPassword
+  }
+
+  getPassword(options?: {
+    formKind?: PasswordFormKind
+    hasEmptyVisibleConfirmation?: boolean
+  }): string | undefined {
+    return this.getCapturedPasswords(options).passwordToSave
   }
 
   clearCapturedEvents() {

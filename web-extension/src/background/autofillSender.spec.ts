@@ -1,6 +1,7 @@
 import browser from 'webextension-polyfill'
 import {
   getAutofillSender,
+  getNavigationStateKey,
   isExtensionPageSender,
   isSecureContextUrl
 } from './autofillSender'
@@ -99,6 +100,29 @@ it('keys page state by document, and by origin where there is no document id', (
   expect(
     getAutofillSender(sender({ documentId: 'next-document' }))?.key
   ).not.toBe(getAutofillSender(sender({ documentId: 'login-document' }))?.key)
+  expect(
+    getAutofillSender(sender({ documentId: 'next-document' }))?.navigationKey
+  ).toBe(
+    getAutofillSender(sender({ documentId: 'login-document' }))?.navigationKey
+  )
+})
+
+it('keys navigation state by tab + HTTPS registrable domain, separating tenants and schemes', () => {
+  expect(
+    getNavigationStateKey(9, 'https://accounts.example.com/password')
+  ).toBe(getNavigationStateKey(9, 'https://app.example.com/dashboard'))
+  expect(getNavigationStateKey(9, 'https://alice.github.io/settings')).not.toBe(
+    getNavigationStateKey(9, 'https://bob.github.io/settings')
+  )
+  expect(getNavigationStateKey(9, 'https://example.com/settings')).not.toBe(
+    getNavigationStateKey(9, 'http://example.com/settings')
+  )
+  expect(getNavigationStateKey(9, 'http://localhost:3000/a')).not.toBe(
+    getNavigationStateKey(9, 'http://localhost:4000/a')
+  )
+  expect(getNavigationStateKey(9, 'https://example.com/a')).not.toBe(
+    getNavigationStateKey(10, 'https://example.com/a')
+  )
 })
 
 it.each([
