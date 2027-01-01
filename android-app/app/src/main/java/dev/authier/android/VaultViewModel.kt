@@ -209,14 +209,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun authenticate(email: String, password: String, serverUrl: String, register: Boolean, recoveryConfig: MasterDeviceResetConfig? = null) = action {
         require(email.contains('@')) { "Enter a valid email address." }
         require(password.isNotEmpty()) { "Enter your master password." }
-        if (register) require(password.length >= 12) { "Use a master password with at least 12 characters." }
+        val startDemo = DemoVault.isAlias(email)
+        if (register || startDemo) require(password.length >= 12) { "Use a master password with at least 12 characters." }
         val origin = serverUrl.trim().trimEnd('/')
         val parsed = java.net.URI(origin)
         require(parsed.scheme == "https" || (BuildConfig.DEBUG && parsed.scheme == "http")) { "Use an HTTPS server address." }
         require(!parsed.host.isNullOrBlank() && parsed.rawUserInfo == null && parsed.rawQuery == null && parsed.rawFragment == null) { "Enter the server origin, such as https://api.authier.pm." }
         val api = ApiFacade(origin)
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}"
-        val normalizedEmail = email.trim().lowercase()
+        val normalizedEmail = if (startDemo) DemoVault.newAddress(snapshot) else email.trim().lowercase()
         require(snapshot.outbox.isEmpty() || (snapshot.email == normalizedEmail && snapshot.serverUrl == origin)) { "Reconnect to your existing account and sync its pending changes first." }
         // Persist only the stable device identity until authentication succeeds. Existing tokens
         // must never become associated with an unverified server origin or different account.
@@ -225,8 +226,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val key: SecretKey
         val session: AuthSession
         val encryptedAuthSecret: String
-        if (register) {
-            val config = requireNotNull(recoveryConfig) { "Choose your recovery settings before creating an account." }.validated()
+        if (register || startDemo) {
+            val config = if (startDemo) MasterDeviceResetConfig()
+                else requireNotNull(recoveryConfig) { "Choose your recovery settings before creating an account." }.validated()
             salt = AuthierCrypto.generateSalt()
             key = withContext(Dispatchers.Default) { AuthierCrypto.deriveMasterKey(password, salt) }
             val secret = AuthierCrypto.createDeviceSecret(key, salt)
@@ -251,8 +253,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             session = api.completeLogin(challenge.challengeId, currentSecret, DeviceSecretInput(secret.addDeviceSecret, secret.addDeviceSecretEncrypted, salt))
         }
         val sealed = withContext(Dispatchers.IO) { store.sealTokens(session.tokens) }
-        val pending = snapshot.outbox
-        require(pending.isEmpty() || snapshot.encryptionSalt == salt) { "The account encryption key changed. This phone still has pending changes encrypted with the previous key." }
+        require(snapshot.outbox.isEmpty() || snapshot.encryptionSalt == salt) { "The account encryption key changed. This phone still has pending changes encrypted with the previous key." }
+        val pending = if (startDemo) DemoVault.sampleWrites(key, salt) else snapshot.outbox
         val pendingIds = pending.map { it.id }.toSet()
         val records = session.bootstrap.secrets.filter { it.id !in pendingIds } + snapshot.secrets.filter { it.id in pendingIds }
         val timeout = if (snapshot.email == normalizedEmail && snapshot.serverUrl == origin && snapshot.authSecretEncrypted.isNotBlank())
@@ -266,6 +268,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             requiresApprovalSetup = session.bootstrap.newDevicePolicy == null)
         openVault(key)
         PushTokenWorker.enqueue(getApplication())
+        // A demo has no inbox. The phone must still approve each subsequent device.
+        if (startDemo) authenticated { api -> applySecurityInfo(api.updatePolicy(NewDeviceApprovalPolicy.OTHER_DEVICE)) }
         syncNow()
     }
 

@@ -5,11 +5,16 @@ class SavedSessionChanged : IllegalStateException("The saved session changed. Re
 
 /**
  * Runs [block] with the saved server session outside the UI, refreshing an expired
- * access token once. Returns null when this phone is signed out. Background work uses
+ * access token once. Returns null when this phone is signed out or [allowed] no longer holds. Background work uses
  * this without the vault key: requests carry tokens and ciphertext only.
  */
-suspend fun <T> withSavedSession(store: VaultStore, block: suspend (ApiFacade) -> T): T? {
+suspend fun <T> withSavedSession(
+    store: VaultStore,
+    allowed: (VaultSnapshot) -> Boolean = { true },
+    block: suspend (ApiFacade) -> T,
+): T? {
     val snapshot = store.read()
+    if (!allowed(snapshot)) return null
     val tokens = store.openTokens(snapshot.sealedTokens) ?: return null
     val api = ApiFacade(snapshot.serverUrl, snapshot.deviceId).apply { accessToken = tokens.accessToken }
     return try {
@@ -27,6 +32,7 @@ suspend fun <T> withSavedSession(store: VaultStore, block: suspend (ApiFacade) -
             else latest
         }
         if (current.sealedTokens != sealed) throw SavedSessionChanged()
+        if (!allowed(current)) return null
         api.accessToken = refreshed.accessToken
         block(api)
     } finally {

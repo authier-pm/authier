@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -28,20 +29,29 @@ import javax.crypto.SecretKey
 internal data class RelayedCodePayload(val v: Int = 1, val code: String, val sender: String, val receivedAt: Long)
 
 /** In-memory only status for confirming cross-device SMS sync in the UI; never persisted or logged. */
-data class RelayedSmsNotice(val sender: String, val syncedAt: Long)
+internal data class RelayedSmsNotice(val id: String, val sender: String, val expiresAt: Long, val uploaded: Boolean = false)
 
 object SmsCodeRelay {
     const val LIFETIME_MS = 10 * 60 * 1000L
     private const val CHANNEL = "sms-code-relay"
     private val mutableRecentSync = MutableStateFlow<RelayedSmsNotice?>(null)
-    val recentSync: StateFlow<RelayedSmsNotice?> = mutableRecentSync.asStateFlow()
+    internal val recentSync: StateFlow<RelayedSmsNotice?> = mutableRecentSync.asStateFlow()
 
-    internal fun recordSynced(sender: String, syncedAt: Long = System.currentTimeMillis()) {
-        mutableRecentSync.value = RelayedSmsNotice(senderLabel(sender), syncedAt)
+    internal fun recordQueued(id: String, sender: String, expiresAt: Long) {
+        mutableRecentSync.value = RelayedSmsNotice(id, senderLabel(sender), expiresAt)
+    }
+
+    internal fun recordUploaded(id: String) {
+        // A delayed retry must never overwrite a newer notice or restore one after lock.
+        mutableRecentSync.update { if (it?.id == id) it.copy(uploaded = true) else it }
     }
 
     internal fun clearRecent() {
         mutableRecentSync.value = null
+    }
+
+    internal fun expire(id: String) {
+        mutableRecentSync.update { it?.takeUnless { notice -> notice.id == id } }
     }
 
     internal fun senderLabel(address: String): String =
@@ -65,9 +75,10 @@ object SmsCodeRelay {
         if (!current.relaySmsCodes || current.sealedTokens != snapshot.sealedTokens) return
         val key = VaultUnlockStore(context).restore(current) ?: return
         val encrypted = encrypt(key, snapshot.encryptionSalt, code, sender, receivedAt)
-        val label = senderLabel(sender)
-        recordSynced(label, receivedAt)
-        SmsCodeRelayWorker.enqueue(context, UUID.randomUUID().toString(), encrypted, receivedAt + LIFETIME_MS, label)
+        val id = UUID.randomUUID().toString()
+        val expiresAt = receivedAt + LIFETIME_MS
+        recordQueued(id, sender, expiresAt)
+        SmsCodeRelayWorker.enqueue(context, id, encrypted, expiresAt, current.deviceId)
     }
 
     internal fun notification(context: Context): Notification {
@@ -106,22 +117,29 @@ class SmsCodeReceiver : BroadcastReceiver() {
     }
 }
 
-/** Uploads ciphertext only; it never needs the vault key and gives up once the code expires. */
+/** Uploads ciphertext only after rechecking the opt-in, unlock and expiry on every attempt. */
 class SmsCodeRelayWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val id = inputData.getString(ID) ?: return Result.failure()
         val encrypted = inputData.getString(ENCRYPTED) ?: return Result.failure()
-        if (System.currentTimeMillis() >= inputData.getLong(EXPIRES_AT, 0)) return Result.success()
+        val deviceId = inputData.getString(DEVICE_ID) ?: return Result.success()
+        val expiresAt = inputData.getLong(EXPIRES_AT, 0)
         return try {
-            withSavedSession(VaultStore(applicationContext)) { api -> api.relayVerificationCode(id, encrypted) }
-            inputData.getString(SENDER)?.let { SmsCodeRelay.recordSynced(it) }
+            val sent = withSavedSession(VaultStore(applicationContext), allowed = { snapshot ->
+                snapshot.deviceId == deviceId && snapshot.relaySmsCodes && System.currentTimeMillis() < expiresAt &&
+                    VaultUnlockStore(applicationContext).restore(snapshot) != null
+            }) { api -> api.relayVerificationCode(id, encrypted) }
+            if (sent != null) SmsCodeRelay.recordUploaded(id) else SmsCodeRelay.expire(id)
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             // Retries reuse the id, so the server stores the code once. Never log the ciphertext.
             android.util.Log.w("Authier", "SMS code relay pending (${error.javaClass.simpleName})")
-            if (error is ApiFailure && error.status in 400..499 && error.status != 408) Result.failure() else Result.retry()
+            if (error is ApiFailure && error.status in 400..499 && error.status != 408) {
+                SmsCodeRelay.expire(id)
+                Result.failure()
+            } else Result.retry()
         }
     }
 
@@ -132,12 +150,12 @@ class SmsCodeRelayWorker(context: Context, params: WorkerParameters) : Coroutine
         private const val ID = "id"
         private const val ENCRYPTED = "encrypted"
         private const val EXPIRES_AT = "expiresAt"
-        private const val SENDER = "sender"
+        private const val DEVICE_ID = "deviceId"
         private const val NOTIFICATION_ID = 7_104
 
-        fun enqueue(context: Context, id: String, encrypted: String, expiresAt: Long, sender: String = "") {
+        fun enqueue(context: Context, id: String, encrypted: String, expiresAt: Long, deviceId: String) {
             val work = OneTimeWorkRequestBuilder<SmsCodeRelayWorker>()
-                .setInputData(workDataOf(ID to id, ENCRYPTED to encrypted, EXPIRES_AT to expiresAt, SENDER to sender))
+                .setInputData(workDataOf(ID to id, ENCRYPTED to encrypted, EXPIRES_AT to expiresAt, DEVICE_ID to deviceId))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .setBackoffCriteria(BackoffPolicy.LINEAR, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)

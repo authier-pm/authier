@@ -74,6 +74,7 @@ fun AuthierApp(model: VaultViewModel, initialTab: Int = 0, notificationRequest: 
     val state by model.ui.collectAsStateWithLifecycle()
     var tab by remember { mutableIntStateOf(initialTab) }
     var handledNotification by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.remembered) { if (!state.remembered) tab = 0 }
     LaunchedEffect(notificationRequest, state.unlocked, state.busy) {
         if (notificationRequest > handledNotification && state.unlocked && !state.busy) {
             handledNotification = notificationRequest

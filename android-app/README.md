@@ -22,7 +22,7 @@ The launcher icons in `app/src/main/res/mipmap-*` contain the original golden-ke
 artwork at all five Android densities, including the round variants. Obtainium displays the installed APK's launcher
 icon, so icon changes take effect when the updated APK is installed.
 
-Install JDK 17 and Android SDK 35 with build tools 35.0.0, NDK 27.1.12297006 and CMake 3.22.1. The first build downloads SHA-256-pinned SentencePiece 0.2.0 sources for the small native SMS tokenizer; Gradle installs missing NDK/CMake packages when SDK licenses are accepted. On Apple Silicon, use an ARM64 JDK. Set `ANDROID_HOME` or create the ignored `local.properties` containing `sdk.dir=/absolute/path/to/Android/sdk`.
+Install JDK 17 and Android SDK 36 with build tools 35.0.0, NDK 27.1.12297006 and CMake 3.22.1. The first build downloads SHA-256-pinned SentencePiece 0.2.0 sources for the small native SMS tokenizer; Gradle installs missing NDK/CMake packages when SDK licenses are accepted. On Apple Silicon, use an ARM64 JDK. Set `ANDROID_HOME` or create the ignored `local.properties` containing `sdk.dir=/absolute/path/to/Android/sdk`.
 
 ```sh
 cd android-app
@@ -31,11 +31,19 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n dev.authier.android.debug/dev.authier.android.MainActivity
 ```
 
-Open the project directory in Android Studio for regular development. Minimum supported Android version is 8.0 (API 26), target and compile SDK are 35. Debug builds use `dev.authier.android.debug` and can coexist with the signed production app, `dev.authier.android`. See [release publishing](releasing.md) for tag builds and GitHub Releases.
+Open the project directory in Android Studio for regular development. Minimum supported Android version is 8.0 (API 26), target and compile SDK are 36. Debug builds use `dev.authier.android.debug` and can coexist with the signed production app, `dev.authier.android`. See [release publishing](releasing.md) for tag builds and GitHub Releases.
 
 The server defaults to `https://api.authier.pm`. It must have the new `/api/v1` HTTP API deployed before this application can sign in. The sign-in screen has Server settings for self-hosted instances. For a backend running on the emulator host, a debug build can use `http://10.0.2.2:3000` (substitute the backend port). Release builds require HTTPS.
 
 The HTTP client and wire models are generated from the monorepo OpenAPI contract. `ApiFacade.kt` maps them into the app's domain types; do not edit the `generated` directory by hand. See the root API documentation and generation scripts when changing a contract.
+
+## Using a demo vault
+
+On a fresh installation, tap **Try a demo vault** or enter `demo@authier.invalid` in the email field. Enter a test password of at least 12 characters and tap **Open demo vault**. No inbox, approval, or biometric prompt is required to access the vault. On the same installation, use that password to unlock it again.
+
+Each demo provisions a separate online vault with a random address under `@demo.invalid` and two encrypted sample records. Only use test data. This uses the regular server, registration and sync APIs. Signing out clears the local copy. The server account has no recovery inbox, and opening another demo starts fresh. The alias cannot access a previous vault.
+
+To pair a computer, use the unique address shown on **Devices** and the same test password in the Authier browser extension. Tap **Refresh devices** on Android and approve your own browser. Regular accounts retain their configured approval requirements.
 
 ## Implemented flows
 
@@ -71,11 +79,11 @@ The Credential Provider supports passkeys on Android 14+; password filling conti
 
 ## SMS codes to browsers
 
-Settings → **SMS codes to browsers** relays verification codes from incoming text messages to the Authier browser extension, where they appear under **From your phone** in the popup. It is off by default. Turning it on asks for the `RECEIVE_SMS` permission; Android describes the SMS permission group as "send and view SMS messages", but Authier can only receive them and never reads your inbox. Turning it off stops relaying immediately and, on Android 13+, revokes the permission when the app process ends. If Android reports the setting as restricted for a sideloaded APK, open App info → ⋮ → **Allow restricted settings**.
+Tap **Cross-device SMS code sync** on the Vault screen, or open **Devices** or **Settings**. **Sync SMS codes to desktop browsers** relays verification codes from incoming texts to the Authier browser extension, where they appear under **From your phone** in the popup. It is off by default. Turning it on asks for the `RECEIVE_SMS` permission; Android describes the SMS permission group as "send and view SMS messages", but Authier can only receive them and never reads your inbox. Turning it off stops relaying immediately and, on Android 13+, revokes the permission when the app process ends. If Android reports the setting as restricted for a sideloaded APK, open App info → ⋮ → **Allow restricted settings**.
 
-For every incoming SMS, `SmsCodeReceiver` runs `SmsCodeExtractor` (the Kotlin port of the extension's SMS extractor, tested against `shared/smsVerificationCodeVectors.json`). Messages without a code are discarded, and multi-part texts are joined first. A code is relayed only while the vault is unlocked: a valid timed unlock provides the vault key from Android Keystore without a prompt. A locked vault, or the **When app enters background** timeout, sends nothing. Authier encrypts only the code, the sender and the time with the vault key, then an expedited WorkManager job uploads the ciphertext to `/api/v1/verificationCodes/relay`. Retries reuse the upload id and stop once the code's 10-minute lifetime has passed. The server keeps the ciphertext for 10 minutes.
+For every incoming SMS, `SmsCodeReceiver` runs `SmsCodeExtractor` (the Kotlin port of the extension's SMS extractor, tested against `shared/smsVerificationCodeVectors.json`). Messages without a code are discarded, and multi-part texts are joined first. A code is relayed only while the vault is unlocked: a valid timed unlock provides the vault key from Android Keystore without a prompt. A locked vault, or the **When app enters background** timeout, sends nothing. Authier encrypts only the code, the sender and the time with the vault key, then an expedited WorkManager job uploads the ciphertext to `/api/v1/verificationCodes/relay`. The worker rechecks the device, opt-in, timed unlock and 10-minute expiry before uploading or retrying. Retries reuse the upload ID. The sender label in the status message stays in memory and the status changes to ready only after the server acknowledges the upload. The server keeps the ciphertext for 10 minutes.
 
-Android 17 withholds SMS containing a code from most apps **targeting API 37** for three hours ([behavior change](https://developer.android.com/about/versions/17/behavior-changes-17)). This app targets API 35, so it still receives them immediately. Raising `targetSdk` to 37 would silently delay relays until a supported alternative, such as the SMS User Consent API, is implemented. Android 15+ also hides codes in notifications from notification listeners, so reading the SMS app's notifications is not an alternative. Google Messages for Web in the browser is supported directly by the extension.
+Android 17 withholds SMS containing a code from most apps **targeting API 37** for three hours ([behavior change](https://developer.android.com/about/versions/17/behavior-changes-17)). This app targets API 36, so it still receives them immediately. Raising `targetSdk` to 37 would silently delay relays until a supported alternative, such as the SMS User Consent API, is implemented. Android 15+ also hides codes in notifications from notification listeners, so reading the SMS app's notifications is not an alternative. Google Messages for Web in the browser is supported directly by the extension.
 
 To verify the relay end to end, see `api:verify-sms-relay` in [the API documentation](../backend/orpc/README.md). An emulator can receive a text with `adb emu sms send 22000 "G-482913 is your Google verification code."`.
 

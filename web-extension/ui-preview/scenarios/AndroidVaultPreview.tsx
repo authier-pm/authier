@@ -6,6 +6,8 @@ import unlockSettingsScreenshot from '../../../docs/screenshots/android-unlock-s
 import fingerprintScreenshot from '../../../docs/screenshots/android-fingerprint-unlock.png'
 import smsRelayScreenshot from '../../../docs/screenshots/android-sms-relay-settings.png'
 import smsDisclosureScreenshot from '../../../docs/screenshots/android-sms-disclosure.png'
+import demoVaultScreenshot from '../../../docs/screenshots/androidDemoVault.png'
+import smsPairingScreenshot from '../../../docs/screenshots/androidSmsPairing.png'
 import smsModelDownloadScreenshot from '../../../docs/screenshots/android-sms-model-download.png'
 import automaticFingerprintScreenshot from '../../../docs/screenshots/android-fingerprint-auto-prompt.png'
 import passwordFallbackScreenshot from '../../../docs/screenshots/android-fingerprint-password-fallback.png'
@@ -31,6 +33,24 @@ import passkeySignInScreenshot from '../../../docs/screenshots/androidPasskeySig
 // Compose runs in Android, so this scenario displays captures from the actual
 // debug app instead of maintaining a second implementation of its UI in React.
 const screens = [
+  {
+    title: 'Demo sign-in',
+    image: demoVaultScreenshot,
+    description:
+      'Open a separate online vault with sample data. The phone needs no email confirmation or trusted device to get started.'
+  },
+  {
+    title: 'Pair a browser',
+    image: smsPairingScreenshot,
+    description:
+      'Use the unique address shown in Devices and the same test password in the extension. Approve the browser on the phone.'
+  },
+  {
+    title: 'SMS codes to browsers',
+    image: smsRelayScreenshot,
+    description:
+      'After the encrypted transfer succeeds, the sender appears on the phone. Open From your phone in the extension to copy the code.'
+  },
   {
     title: 'Synced passkeys',
     image: passkeysScreenshot,
@@ -128,12 +148,6 @@ const screens = [
       'Choose an idle timeout up to one day that survives backgrounding and app restarts, and enable fingerprint unlock.'
   },
   {
-    title: 'SMS codes to browsers',
-    image: smsRelayScreenshot,
-    description:
-      'Surfaced on the Vault screen and at the top of the Devices tab right above paired desktop browsers. Opt in to synchronize incoming SMS verification codes end-to-end encrypted with live sync confirmation while the vault is unlocked.'
-  },
-  {
     title: 'SMS prominent disclosure',
     image: smsDisclosureScreenshot,
     description:
@@ -173,7 +187,7 @@ const screens = [
     title: 'Passwords',
     image: vaultScreenshot,
     description:
-      'Lazy-loaded website favicons with the same saved-icon and hostname lookup as the browser extension.'
+      'The demo includes a sample password and a 2FA entry. Tap Cross-device SMS code sync to open Devices.'
   },
   {
     title: 'Authenticator',
@@ -233,7 +247,7 @@ export const AndroidVaultPreview = () => (
       </h1>
       <p style={{ color: '#a5b7ac', maxWidth: 640, lineHeight: 1.6 }}>
         Actual Jetpack Compose screens captured in the Android emulator. These
-        preview accounts are synthetic; no real vault data appears here.
+        preview accounts contain only sample data.
       </p>
       <div
         style={{ display: 'flex', flexWrap: 'wrap', gap: 32, marginTop: 32 }}

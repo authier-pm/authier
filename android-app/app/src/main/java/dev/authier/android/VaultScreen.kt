@@ -1,14 +1,11 @@
 package dev.authier.android
 
-import android.Manifest
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PersistableBundle
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,15 +32,14 @@ import kotlinx.coroutines.delay
 import java.net.URI
 
 @Composable
-fun VaultScreen(state: VaultUiState, model: VaultViewModel, onOpenSmsSync: () -> Unit = {}) {
+fun VaultScreen(state: VaultUiState, model: VaultViewModel, onOpenSmsSync: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("LOGIN_CREDENTIALS") }
     var selected by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<SecretContent?>(null) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var editingKind by remember { mutableStateOf("LOGIN_CREDENTIALS") }
-    val context = LocalContext.current
-    val smsSyncActive = state.smsRelayEnabled && ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+    val smsSyncActive = state.smsRelayEnabled && hasSmsPermission()
     val visible = state.items.filter { it.record.kind == kind && "${it.content.label} ${it.content.username} ${it.content.url}".contains(query, ignoreCase = true) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp, 18.dp, 24.dp, 100.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -66,7 +62,7 @@ fun VaultScreen(state: VaultUiState, model: VaultViewModel, onOpenSmsSync: () ->
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(6.dp).background(Mint, CircleShape))
-                    Text(when { state.demo -> "Demo vault · synthetic data"; state.pendingWrites > 0 -> "${state.pendingWrites} encrypted change(s) awaiting sync"; state.offline -> "Offline vault · encrypted on this device"; state.lastSyncAt != null -> "Encrypted & synced across your devices"; else -> "Encrypted on this device" }, style = MaterialTheme.typography.bodySmall, color = Muted)
+                    Text(when { state.demo -> "Demo vault · synthetic data"; DemoVault.isSample(state.email) -> "Demo vault · use test data only"; state.pendingWrites > 0 -> "${state.pendingWrites} encrypted change(s) awaiting sync"; state.offline -> "Offline vault · encrypted on this device"; state.lastSyncAt != null -> "Encrypted & synced across your devices"; else -> "Encrypted on this device" }, style = MaterialTheme.typography.bodySmall, color = Muted)
                 }
                 Spacer(Modifier.height(25.dp))
                 OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Search your vault", color = Muted) }, leadingIcon = { Icon(Icons.Outlined.Search, null, tint = Muted) }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Panel, focusedContainerColor = Panel, unfocusedBorderColor = Border))
@@ -82,7 +78,7 @@ fun VaultScreen(state: VaultUiState, model: VaultViewModel, onOpenSmsSync: () ->
                         Icon(Icons.Outlined.Sms, null, tint = Mint, modifier = Modifier.size(20.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("Cross-device SMS code sync", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Text(if (smsSyncActive) "Active · syncing SMS verification codes to desktop browsers" else "Sync incoming SMS verification codes to desktop browsers", color = Muted, fontSize = 11.sp)
+                            Text(if (smsSyncActive) "On · open Devices to check sync status" else "Pair a browser to receive codes on your computer", color = Muted, fontSize = 11.sp)
                         }
                         Icon(Icons.Outlined.ChevronRight, "Open cross-device SMS sync", tint = Muted, modifier = Modifier.size(18.dp))
                     }
@@ -90,7 +86,7 @@ fun VaultScreen(state: VaultUiState, model: VaultViewModel, onOpenSmsSync: () ->
                 Spacer(Modifier.height(20.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(when (kind) { "TOTP" -> "VERIFICATION CODES"; "PASSKEY" -> "YOUR PASSKEYS"; else -> "ALL PASSWORDS" }, color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${visible.size} items", color = Muted, fontSize = 11.sp)
+                    Text(if (visible.size == 1) "1 item" else "${visible.size} items", color = Muted, fontSize = 11.sp)
                 }
             }
             if (kind == "PASSKEY") item {

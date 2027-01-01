@@ -37,15 +37,7 @@ internal fun DeviceManagementScreen(
     var sortOrder by rememberSaveable { mutableStateOf(DeviceSortOrder.LAST_SYNC_NEWEST) }
     val sortedDevices = remember(state.devices, sortOrder) { sortOrder.sort(state.devices) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { ScreenHeading("Your devices", "Manage paired desktop browsers, cross-device SMS code sync, and trusted-device approvals.", onRefresh) }
-        if (smsSync != null) item { smsSync() }
-        item {
-            Text(
-                if (state.isCurrentDeviceMaster) "This is your master device. You can transfer this role to another connected device."
-                else "Only the current master device can choose a new master. Open Authier on that device to transfer the role.",
-                color = Muted, style = MaterialTheme.typography.bodyMedium,
-            )
-        }
+        item { ScreenHeading("Your devices", "Pair your browser to sync verification codes from this phone to your computer.", onRefresh) }
         if (state.approvals.isNotEmpty()) item { Text("WAITING FOR APPROVAL", color = Mint, fontSize = 11.sp, letterSpacing = 1.sp) }
         items(state.approvals, key = { "approval-${it.id}" }) { approval ->
             Surface(color = Panel, contentColor = MaterialTheme.colorScheme.onSurface, shape = RoundedCornerShape(16.dp)) {
@@ -69,6 +61,19 @@ internal fun DeviceManagementScreen(
                     }
                 }
             }
+        }
+        if (DemoVault.isSample(state.email)) item {
+            SettingSection("PAIR YOUR DEMO VAULT", "Use this address and your test password in the Authier desktop extension. Tap refresh above to approve your browser.") {
+                Text(state.email, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        if (smsSync != null) item { smsSync() }
+        item {
+            Text(
+                if (state.isCurrentDeviceMaster) "This is your master device. You can transfer this role to another connected device."
+                else "Only the current master device can choose a new master. Open Authier on that device to transfer the role.",
+                color = Muted, style = MaterialTheme.typography.bodyMedium,
+            )
         }
         item { Text("CONNECTED DEVICES", color = Muted, fontSize = 11.sp, letterSpacing = 1.sp) }
         item { DeviceSortControl(sortOrder) { sortOrder = it } }
