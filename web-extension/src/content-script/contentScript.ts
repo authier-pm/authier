@@ -28,8 +28,17 @@ import {
   classifyPasswordForm,
   isNewPasswordInput,
   isPasswordInput,
-  resolveFormScope
+  resolveFormScope,
+  type PasswordFormClassification
 } from './classifyPasswordForm'
+import {
+  clearPasswordCaptureSession,
+  getAutofilledLoginId,
+  recordAutofilledLoginId,
+  registerPromptCompletedHandler,
+  resolvePasswordCaptureKind
+} from './passwordCapture'
+import { matchExistingLoginCredentials } from './matchExistingCredential'
 import {
   recordInputs,
   contentScriptRender,
@@ -37,7 +46,10 @@ import {
   showSavePromptIfAppropriate
 } from './contentScriptRender'
 
-import type { ISaveLoginModalState } from '../background/chromeRuntimeListener'
+import type {
+  ICapturedInput,
+  ISaveLoginModalState
+} from '../background/chromeRuntimeListener'
 import { trpc } from './connectTRPC'
 import { notyf } from './notyf'
 import browser from 'webextension-polyfill'
@@ -69,6 +81,7 @@ const inputKindMap = {
 }
 const SIGNUP_BUTTON_TEXT_RE =
   /\b(sign[ -]?up|register|create (?:an )?account)\b/i
+const PASSWORD_VISIBILITY_TOGGLE_RE = /\b(show|hide)\b.*password|^(show|hide)$/i
 
 export interface Coords {
   x: number
@@ -82,15 +95,18 @@ export interface IInitStateRes {
   passwordCount: number
   webInputs: WebInputsArrayClientSide
   saveLoginModalsState?: ISaveLoginModalState | null | undefined
+  previousCapturedInputEvents?: ICapturedInput[] | undefined
 }
 
-// TODO spec
-export function getWebInputKind(targetElement: HTMLInputElement): WebInputType {
+export function getWebInputKind(
+  targetElement: HTMLInputElement,
+  classification?: PasswordFormClassification
+): WebInputType {
+  if (isPasswordInput(targetElement)) {
+    return resolvePasswordCaptureKind(targetElement, classification)
+  }
   return (
-    (isPasswordInput(targetElement)
-      ? WebInputType.PASSWORD
-      : inputKindMap[targetElement.autocomplete]) ??
-    WebInputType.USERNAME_OR_EMAIL
+    inputKindMap[targetElement.autocomplete] ?? WebInputType.USERNAME_OR_EMAIL
   )
 }
 
@@ -131,10 +147,58 @@ export let stateInitRes: IInitStateRes | null = null
 
 const shouldRecordInput = (targetElement: HTMLInputElement) => {
   return (
-    targetElement.type === 'password' ||
+    isPasswordInput(targetElement) ||
     targetElement.type === 'text' ||
     targetElement.type === 'email'
   )
+}
+
+const isInsideAuthierOverlay = (target: Element) =>
+  Boolean(
+    target.closest(
+      '#authier-save-prompt, #authier-password-generator, .authier-dropdown'
+    )
+  )
+
+const isPasswordVisibilityToggle = (element: Element) => {
+  const label = [
+    element.getAttribute('aria-label'),
+    element.getAttribute('title'),
+    element.textContent?.trim()
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return PASSWORD_VISIBILITY_TOGGLE_RE.test(label)
+}
+
+const resolveClickSubmitScope = (target: Element): HTMLElement | null => {
+  if (isInsideAuthierOverlay(target)) return null
+
+  const clickable = target.closest(
+    'button, input[type="submit"], input[type="button"], [role="button"]'
+  )
+  if (clickable) {
+    if (isPasswordVisibilityToggle(clickable)) return null
+    const ownerForm =
+      clickable instanceof HTMLButtonElement ||
+      clickable instanceof HTMLInputElement
+        ? clickable.form
+        : clickable.closest('form')
+    if (ownerForm) return ownerForm
+    return clickable.parentElement ?? document.body
+  }
+
+  // On formless pages, clicking a non-input control after typing a password can trigger JS submission.
+  if (target.closest('input, textarea, select, label')) return null
+  const hasFormlessCapturedPassword = domRecorder.capturedInputEvents.some(
+    ({ element, kind }) =>
+      element instanceof HTMLInputElement &&
+      !element.form &&
+      (kind === WebInputType.PASSWORD ||
+        kind === WebInputType.NEW_PASSWORD ||
+        kind === WebInputType.NEW_PASSWORD_CONFIRMATION)
+  )
+  return hasFormlessCapturedPassword ? document.body : null
 }
 
 const captureInputValue = (targetElement: HTMLInputElement) => {
@@ -181,7 +245,14 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
     log('no need to do anything-user locked out')
     return
   }
-  const formsRegisteredForSubmitEvent = new Set<HTMLFormElement>()
+
+  registerPromptCompletedHandler(() => {
+    domRecorder.clearCapturedEvents()
+    recordAutofilledLoginId(null)
+    if (stateInitRes) {
+      stateInitRes.previousCapturedInputEvents = undefined
+    }
+  })
 
   document.addEventListener('keydown', recordInputs, true)
 
@@ -194,13 +265,19 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
 
   const onSubmit = (element: HTMLInputElement | HTMLFormElement) => {
     if (signal.aborted) return
+    const scope =
+      element instanceof HTMLFormElement ? element : resolveFormScope(element)
     domRecorder.addInputEvent({
       element,
       eventType: 'submit',
       kind: WebInputType.SUBMIT_BUTTON
     })
 
-    showSavePromptIfAppropriate(secretsForHost)
+    void showSavePromptIfAppropriate(secretsForHost, {
+      scope,
+      previousCapturedInputEvents: stateInitRes?.previousCapturedInputEvents,
+      isExplicitSubmit: true
+    })
   }
 
   const onGeneratedPasswordFilled = (passwordInput: HTMLInputElement) => {
@@ -222,7 +299,8 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
       )
         return
 
-      const { usernameInput } = classifyPasswordForm(liveInput)
+      const classification = classifyPasswordForm(liveInput)
+      const { usernameInput } = classification
       if (
         changedInput &&
         changedInput !== usernameInput &&
@@ -241,6 +319,13 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
       }
 
       if (usernameInput) captureInputValue(usernameInput)
+      if (
+        classification.currentPasswordInput &&
+        classification.currentPasswordInput !== liveInput &&
+        classification.currentPasswordInput.value
+      ) {
+        captureInputValue(classification.currentPasswordInput)
+      }
       captureInputValue(liveInput)
 
       const username =
@@ -252,7 +337,44 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
       )
         return
       offeredCredentials = { username, password }
-      void renderSaveCredentialsForm(username, password, domRecorder.toJSON())
+
+      const plan = matchExistingLoginCredentials(
+        secretsForHost.loginCredentials,
+        {
+          username,
+          usernameFromInput: Boolean(usernameInput?.value.trim()),
+          password,
+          currentPassword:
+            classification.currentPasswordInput?.value ||
+            domRecorder.getCurrentPassword(),
+          formKind: classification.kind,
+          autofilledSecretId: getAutofilledLoginId()
+        }
+      )
+
+      if (plan.action === 'none') return
+
+      if (plan.action === 'update') {
+        void renderSaveCredentialsForm(
+          plan.username,
+          plan.password,
+          domRecorder.toJSON(),
+          {
+            mode: 'update',
+            matchedSecretId: plan.matchedSecret.id,
+            candidateSecrets: plan.candidateSecrets.map((secret) => ({
+              id: secret.id,
+              username: secret.loginCredentials.username,
+              label: secret.loginCredentials.label
+            })),
+            matchReason: plan.matchReason,
+            currentPassword: plan.currentPassword,
+            sourceUrl: document.documentURI
+          }
+        )
+      } else {
+        void renderSaveCredentialsForm(username, password, domRecorder.toJSON())
+      }
       signupPrompt = loginPrompt
     }
 
@@ -307,7 +429,7 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
     if (signal.aborted) return
     // handle case when password input is added to DOM by javascript
     if (
-      input.type === 'password' &&
+      isPasswordInput(input) &&
       !domRecorder.hasInput(input) &&
       stateInitRes
     ) {
@@ -317,6 +439,42 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
 
   bodyInputChangeEmitter.on('inputRemoved', onInputRemoved)
   bodyInputChangeEmitter.on('inputAdded', onInputAdded)
+
+  const documentSubmitListener = (event: SubmitEvent) => {
+    if (signal.aborted) return
+    if (event.target instanceof HTMLFormElement) {
+      onSubmit(event.target)
+    }
+  }
+
+  const documentEnterListener = (event: KeyboardEvent) => {
+    if (signal.aborted || event.key !== 'Enter') return
+    if (!(event.target instanceof HTMLInputElement)) return
+    if (!shouldRecordInput(event.target)) return
+    captureInputValue(event.target)
+    const scope = resolveFormScope(event.target)
+    domRecorder.addInputEvent({
+      element: event.target,
+      eventType: 'keydown',
+      kind: null
+    })
+    void showSavePromptIfAppropriate(secretsForHost, {
+      scope,
+      previousCapturedInputEvents: stateInitRes?.previousCapturedInputEvents,
+      isExplicitSubmit: true
+    })
+  }
+
+  const documentClickListener = (event: MouseEvent) => {
+    if (signal.aborted || !(event.target instanceof Element)) return
+    const scope = resolveClickSubmitScope(event.target)
+    if (!scope) return
+    void showSavePromptIfAppropriate(secretsForHost, {
+      scope,
+      previousCapturedInputEvents: stateInitRes?.previousCapturedInputEvents,
+      isExplicitSubmit: false
+    })
+  }
 
   /**
    * responsible for saving new web inputs
@@ -332,53 +490,9 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
       autofillEventsDispatched.delete(ev)
       return
     }
-    const targetElement = ev.target as HTMLInputElement
-
-    if (captureInputValue(targetElement) && isPasswordInput(targetElement)) {
-      const form = targetElement.form
-
-      if (form) {
-        // handle case when this is inside a form
-        if (formsRegisteredForSubmitEvent.has(form)) {
-          log('includes')
-          return
-        }
-
-        form.addEventListener(
-          'submit',
-          () => {
-            onSubmit(form)
-          },
-          { once: true, signal }
-        )
-        formsRegisteredForSubmitEvent.add(form)
-      }
-
-      // handle when the user uses enter key-custom JS might be listening for keydown as well and trigger submit externally
-      targetElement.addEventListener(
-        'keydown',
-        (ev: KeyboardEvent) => {
-          if (ev.code === 'Enter') {
-            domRecorder.addInputEvent({
-              element: targetElement,
-              eventType: 'keydown',
-              kind: null
-            })
-            showSavePromptIfAppropriate(secretsForHost)
-          }
-        },
-        { once: true, signal }
-      )
-
-      // some login flows don't have any forms, in that case we are listening for click, keydown
-      targetElement.ownerDocument.body.addEventListener(
-        'click',
-        () => showSavePromptIfAppropriate(secretsForHost),
-        {
-          once: true,
-          signal
-        }
-      )
+    const targetElement = ev.target
+    if (targetElement instanceof HTMLInputElement) {
+      captureInputValue(targetElement)
     }
   }, 400)
   const focusoutEventListener = (ev: FocusEvent) => {
@@ -393,16 +507,33 @@ export async function initInputWatch(shouldStart: () => boolean = () => true) {
       return
     }
 
-    if (isLikelyEmail(targetElement.value)) {
+    if (
+      isLikelyEmail(targetElement.value) ||
+      getWebInputKind(targetElement) === WebInputType.PASSWORD
+    ) {
       persistCapturedInputs()
     }
   }
+  document.addEventListener('submit', documentSubmitListener, {
+    capture: true,
+    signal
+  })
+  document.addEventListener('keydown', documentEnterListener, {
+    capture: true,
+    signal
+  })
+  document.addEventListener('click', documentClickListener, {
+    capture: true,
+    signal
+  })
   document.body.addEventListener('input', debouncedInputEventListener, true) // maybe there are websites where this won't work, we need to test this out larger number of websites
   document.body.addEventListener('focusout', focusoutEventListener, true)
 
   return () => {
-    formsRegisteredForSubmitEvent.clear()
     document.removeEventListener('keydown', recordInputs, true)
+    document.removeEventListener('submit', documentSubmitListener, true)
+    document.removeEventListener('keydown', documentEnterListener, true)
+    document.removeEventListener('click', documentClickListener, true)
     document.body.removeEventListener(
       'input',
       debouncedInputEventListener,
@@ -434,6 +565,7 @@ export const clearContentScriptVault = () => {
   debouncedAutofill.cancel()
   stateInitRes = null
   domRecorder.clearCapturedEvents()
+  clearPasswordCaptureSession()
   autofillEventsDispatched.clear()
   filledElements.clear()
   inputTypesFilledForThisPage.clear()

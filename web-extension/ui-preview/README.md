@@ -1,5 +1,16 @@
 # Extension UI preview
 
+The `change-password` scenario runs the production content script, password-change
+capture classifier, credential matcher, and update prompt against a realistic
+change-password form with two saved accounts (`personal@example.test` and
+`work@example.test`). Submitting performs a full-page GET navigation to
+`&step=done` so navigation survival is exercised end-to-end. Add `&reset=1` for
+a password-reset form without a current-password input or `&update-error=1` to
+verify inline error retention. Run `pnpm playwright:ui-preview changePassword.spec.ts`
+from `web-extension` to verify current-vs-new capture separation, matching by
+current password, full-page navigation persistence, account switching, and
+in-place updates. It captures `docs/screenshots/change-password-update-prompt.png`.
+
 The `npm-totp` scenario pairs the production popup and click-to-fill handler
 with a local npm-style sign-in form and a synthetic TOTP. Open
 `/?scenario=npm-totp&save-error=1` to simulate a failed selector save. Run

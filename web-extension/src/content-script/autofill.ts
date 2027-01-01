@@ -17,6 +17,14 @@ import {
 import { trpc } from './connectTRPC'
 import { selectLoginForPage } from './selectLoginForPage'
 import { renderSaveCredentialsForm } from './renderSaveCredentialsForm'
+import { matchExistingLoginCredentials } from './matchExistingCredential'
+import {
+  getActiveHostLoginCredentials,
+  getAutofilledLoginId,
+  recordAutofilledLoginId,
+  setActiveHostLoginCredentials,
+  setResolvedFormClassification
+} from './passwordCapture'
 
 import {
   generateQuerySelectorForOrphanedElement,
@@ -103,6 +111,7 @@ export async function handleGeneratedPasswordAutofill(
   options: {
     passwordInput?: HTMLInputElement
     showSavePrompt: boolean
+    existingLogins?: ILoginSecret[]
   }
 ) {
   const signal = contentVaultSignal()
@@ -115,13 +124,20 @@ export async function handleGeneratedPasswordAutofill(
   if (signal.aborted) return
 
   let capturedUsername: string | null = null
+  let usernameFromInput = false
+  let capturedCurrentPassword: string | undefined
+  let formKind: PasswordFormKind | undefined
+
   if (options.passwordInput) {
     const classification = classifyPasswordForm(options.passwordInput)
+    setResolvedFormClassification(classification)
+    formKind = classification.kind
     const usernameInput = classification.usernameInput
     const username = usernameInput?.value.trim()
 
     if (usernameInput && username) {
       capturedUsername = username
+      usernameFromInput = true
       domRecorder.addInputEvent({
         element: usernameInput,
         eventType: 'input',
@@ -133,12 +149,39 @@ export async function handleGeneratedPasswordAutofill(
     const livePasswordInput = options.passwordInput.isConnected
       ? options.passwordInput
       : (classification.newPasswordInputs[0] ?? options.passwordInput)
+
+    const currentPasswordInput = classification.currentPasswordInput
+    if (
+      currentPasswordInput &&
+      currentPasswordInput !== livePasswordInput &&
+      currentPasswordInput.value
+    ) {
+      capturedCurrentPassword = currentPasswordInput.value
+      domRecorder.addInputEvent({
+        element: currentPasswordInput,
+        eventType: 'input',
+        inputted: currentPasswordInput.value,
+        kind: WebInputType.PASSWORD
+      })
+    }
+
     domRecorder.addInputEvent({
       element: livePasswordInput,
       eventType: 'input',
       inputted: password,
-      kind: WebInputType.PASSWORD
+      kind: WebInputType.NEW_PASSWORD
     })
+
+    for (const companion of classification.newPasswordInputs) {
+      if (companion !== livePasswordInput && companion.value) {
+        domRecorder.addInputEvent({
+          element: companion,
+          eventType: 'input',
+          inputted: companion.value,
+          kind: WebInputType.NEW_PASSWORD_CONFIRMATION
+        })
+      }
+    }
 
     await trpc.saveCapturedInputEvents.mutate({
       inputEvents: domRecorder.toJSON(),
@@ -149,6 +192,42 @@ export async function handleGeneratedPasswordAutofill(
   }
 
   if (options.showSavePrompt) {
+    const existingLogins =
+      options.existingLogins ?? getActiveHostLoginCredentials()
+    const currentPassword =
+      capturedCurrentPassword ?? domRecorder.getCurrentPassword?.()
+    const plan = matchExistingLoginCredentials(existingLogins, {
+      username: capturedUsername,
+      usernameFromInput,
+      password,
+      currentPassword,
+      formKind,
+      autofilledSecretId: getAutofilledLoginId()
+    })
+
+    if (plan.action === 'none') return
+
+    if (plan.action === 'update') {
+      await renderSaveCredentialsForm(
+        plan.username,
+        plan.password,
+        domRecorder.toJSON(),
+        {
+          mode: 'update',
+          matchedSecretId: plan.matchedSecret.id,
+          candidateSecrets: plan.candidateSecrets.map((secret) => ({
+            id: secret.id,
+            username: secret.loginCredentials.username,
+            label: secret.loginCredentials.label
+          })),
+          matchReason: plan.matchReason,
+          currentPassword: plan.currentPassword,
+          sourceUrl: document.documentURI
+        }
+      )
+      return
+    }
+
     await renderSaveCredentialsForm(capturedUsername, password)
   }
 }
@@ -412,6 +491,7 @@ const fillGeneratedPasswordCompanions = async (
     for (const companion of pendingCompanions) {
       imitateKeyInput(companion, password, automatic)
       filledElements.add(companion)
+      generatedPasswordElements.add(companion)
     }
     await wait(0)
   }
@@ -455,6 +535,7 @@ export const fillGeneratedPasswordIntoInput = async (
       automaticScope
     )
     if (verifiedInput?.value === password) {
+      generatedPasswordElements.add(verifiedInput)
       await fillGeneratedPasswordCompanions(
         verifiedInput,
         password,
@@ -533,12 +614,26 @@ export const inputTypesFilledForThisPage = new Set<WebInputType>()
  */
 export const filledElements = new Set<HTMLInputElement>()
 
-export const resetAutofillStateForThisPage = () => {
-  for (const el of filledElements) {
+const generatedPasswordElements = new WeakSet<HTMLInputElement>()
+
+export const resetAutofillStateForThisPage = ({
+  preserveGeneratedPasswords = false
+}: {
+  preserveGeneratedPasswords?: boolean
+} = {}) => {
+  for (const el of Array.from(filledElements)) {
+    if (
+      preserveGeneratedPasswords &&
+      el.isConnected &&
+      generatedPasswordElements.has(el)
+    ) {
+      continue
+    }
     el.value = ''
+    filledElements.delete(el)
   }
   inputTypesFilledForThisPage.clear()
-  filledElements.clear()
+  recordAutofilledLoginId(null)
 }
 
 export const autofill = (
@@ -558,6 +653,9 @@ export const autofill = (
     | DebouncedFunc<(input: HTMLInputElement) => Promise<void>>
     | undefined
   const { secretsForHost, webInputs } = initState
+  if (!userInitiated) {
+    setActiveHostLoginCredentials(secretsForHost.loginCredentials)
+  }
 
   let firstLoginCred: ILoginSecret | undefined =
     secretsForHost.loginCredentials[0]
@@ -678,12 +776,43 @@ export const autofill = (
       webInputs
     )
     if (!isActive() || !classification.scope.isConnected) return
+    setResolvedFormClassification(classification)
     const storedPasswordTarget =
       selectStoredPasswordAutofillTarget(classification)
 
     // arm this before any of the bail-outs below - even on a page we refuse to
     // autofill, the next form to appear may be a login form
     armInputAddedHandler()
+
+    if (
+      userInitiated &&
+      classification.kind === PasswordFormKind.CHANGE_PASSWORD &&
+      classification.currentPasswordInput &&
+      firstLoginCred
+    ) {
+      // Explicit picker choice on a change-password form: fill only the current
+      // password (never a new-password field) and remember which vault entry
+      // was chosen so the subsequent update prompt targets it directly.
+      const filledEl = fillStringIntoInput({
+        inputEl: classification.currentPasswordInput,
+        loginCredential: firstLoginCred.loginCredentials,
+        inputType: WebInputType.PASSWORD
+      })
+      if (filledEl) {
+        recordAutofilledLoginId(firstLoginCred.id)
+        domRecorder.addInputEvent({
+          element: filledEl,
+          eventType: 'input',
+          inputted: firstLoginCred.loginCredentials.password,
+          kind: WebInputType.PASSWORD
+        })
+      }
+      const nextNewPasswordInput = classification.newPasswordInputs[0]
+      if (nextNewPasswordInput && nextNewPasswordInput.value === '') {
+        renderPasswordGenerator({ input: nextNewPasswordInput })
+      }
+      return
+    }
 
     if (
       await handleNewPasswordCase(
@@ -755,6 +884,7 @@ export const autofill = (
 
           if (el) {
             filledElements.add(el)
+            recordAutofilledLoginId(firstLoginCred.id)
           }
         } else if (
           [
@@ -772,6 +902,7 @@ export const autofill = (
           )
           if (el) {
             filledElements.add(el)
+            recordAutofilledLoginId(firstLoginCred.id)
           }
         } else if (webInputGql.kind === WebInputType.TOTP) {
           if (!totpSecret) {
@@ -908,14 +1039,22 @@ export const autofill = (
           const dynamicClassification = classifyPageForAutofill(
             filterUselessInputs(document.body)
           )
+          setResolvedFormClassification(dynamicClassification)
           if (
             await handleNewPasswordCase(
               dynamicClassification,
               isActive,
               onGeneratedPasswordFilled
             )
-          )
+          ) {
+            if (
+              isActive() &&
+              dynamicClassification.kind === PasswordFormKind.CHANGE_PASSWORD
+            ) {
+              offerCredentialPicker(dynamicClassification)
+            }
             return
+          }
           if (!isActive() || filledElements.size >= 2) return
 
           if (dynamicClassification.currentPasswordInput) {
@@ -1041,11 +1180,15 @@ export const autofill = (
       }
 
       if (!formClassification.usernameInput && storedPasswordTarget) {
-        return fillStringIntoInput({
+        const filled = fillStringIntoInput({
           inputEl: storedPasswordTarget,
           loginCredential: matchingLogin.loginCredentials,
           inputType: WebInputType.PASSWORD
         })
+        if (filled) {
+          recordAutofilledLoginId(matchingLogin.id)
+        }
+        return filled
       } else {
         for (let index = 0; index < inputElsArray.length; index++) {
           const input = inputElsArray[index]
@@ -1104,6 +1247,10 @@ export const autofill = (
                   input,
                   recentlyUsedLogin.loginCredentials.password
                 )
+
+                if (autofilledElUsername || autofilledElPassword) {
+                  recordAutofilledLoginId(recentlyUsedLogin.id)
+                }
 
                 domRecorder.addInputEvent({
                   element: input,

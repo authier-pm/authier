@@ -516,6 +516,17 @@ describe('autofill on a change-password page', () => {
 
     expect(inputById('new').value).toBe('')
   })
+
+  it('fills only the current password when the user explicitly selects a login from the picker', async () => {
+    setPage(CHANGE_PASSWORD_FORM, { url: '/settings/security' })
+
+    const stop = await runAutofill(initState(), { userInitiated: true })
+
+    expect(inputById('old').value).toBe(STORED_PASSWORD)
+    expect(inputById('new').value).toBe('')
+    expect(inputById('confirm').value).toBe('')
+    stop()
+  })
 })
 
 describe('autofill on a signup page', () => {

@@ -23,6 +23,7 @@ import { NpmTotpPreview } from './scenarios/NpmTotpPreview'
 import { KostkohratkyPasswordPreview } from './scenarios/KostkohratkyPasswordPreview'
 import { GooglePasswordPreview } from './scenarios/GooglePasswordPreview'
 import { TikTokSignupPreview } from './scenarios/TikTokSignupPreview'
+import { ChangePasswordPreview } from './scenarios/ChangePasswordPreview'
 
 import { PasskeyApprovalPreview } from './scenarios/PasskeyApprovalPreview'
 import { PasskeyCreationSettingsPreview } from './scenarios/PasskeyCreationSettingsPreview'
@@ -78,7 +79,8 @@ const scenarios: Record<string, ComponentType> = {
   'clock-skew': ClockSkewPreview,
   'kostkohratky-password': KostkohratkyPasswordPreview,
   'google-password': GooglePasswordPreview,
-  'tiktok-signup': TikTokSignupPreview
+  'tiktok-signup': TikTokSignupPreview,
+  'change-password': ChangePasswordPreview
 }
 const requestedScenario =
   new URLSearchParams(window.location.search).get('scenario') ??
@@ -105,6 +107,7 @@ document.body.classList.toggle(
     requestedScenario !== 'kostkohratky-password' &&
     requestedScenario !== 'google-password' &&
     requestedScenario !== 'tiktok-signup' &&
+    requestedScenario !== 'change-password' &&
     requestedScenario !== 'email-verification-codes' &&
     requestedScenario !== 'inline-verification-codes' &&
     requestedScenario !== 'sms-verification-codes' &&

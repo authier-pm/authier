@@ -30,16 +30,27 @@ import {
   loginCredentialSchema,
   loginCredentialsFromContentScriptSchema,
   loginDraftSchema,
+  saveLoginModalStateSchema,
   settingsSchema,
+  updateLoginCredentialsFromContentScriptSchema,
   webInputElementSchema
 } from './backgroundSchemas'
 import { z } from 'zod'
 import { TRPCError } from '@trpc/server'
-import { getAutofillSender, isExtensionPageSender } from './autofillSender'
+import {
+  getAutofillSender,
+  getNavigationStateKey,
+  isExtensionPageSender
+} from './autofillSender'
 import {
   capturedInputsByDocument,
-  saveLoginModalsStates
+  capturedInputsByNavigation,
+  clearAutofillStateForTab,
+  clearCompletedCaptureState,
+  setNavigationCapturedInputs,
+  setPendingSaveLoginModal
 } from './autofillPageState'
+import { updateLoginSecret } from './updateLoginSecret'
 import { synchronizeAutofillSession } from './autofillInvalidation'
 import { openVaultTab } from '@src/AuthLinkPage'
 import { tc } from './tc'
@@ -73,9 +84,44 @@ export interface ICapturedInput {
   inputted?: string | undefined
 }
 
-export interface ISaveLoginModalState {
-  password: string
-  username: string | null
+export type ISaveLoginModalState = z.infer<typeof saveLoginModalStateSchema>
+
+const resolveScopedSourceUrl = (
+  sender: { tabId: number; navigationKey: string; url: string },
+  sourceUrl?: string
+) => {
+  if (
+    sourceUrl &&
+    getNavigationStateKey(sender.tabId, sourceUrl) === sender.navigationKey
+  ) {
+    return sourceUrl
+  }
+  return sender.url
+}
+
+const persistWebInputs = async (
+  capturedInputEvents: ICapturedInput[],
+  url: string
+) => {
+  if (capturedInputEvents.length === 0 || navigator.onLine === false) return
+  const webInputs = capturedInputEvents.map((captured) => ({
+    domPath: captured.cssSelector,
+    kind: captured.kind,
+    url,
+    domOrdinal: captured.domOrdinal
+  }))
+  try {
+    await apolloClient.mutate<
+      AddWebInputsMutationResult,
+      AddWebInputsMutationVariables
+    >({
+      mutation: AddWebInputsDocument,
+      variables: { webInputs },
+      errorPolicy: 'ignore'
+    })
+  } catch (err) {
+    console.warn('error adding web inputs', err)
+  }
 }
 
 //NOTE: temporary storage for not yet saved credentials. (during page rerender)
@@ -123,6 +169,9 @@ browser.storage.onChanged.addListener((changes, areaName) => {
 })
 
 browser.runtime.onMessage.addListener(handleGeneratedPasswordHistoryMessage)
+browser.tabs?.onRemoved?.addListener((tabId) => {
+  clearAutofillStateForTab(tabId)
+})
 
 const appRouter = tc.router({
   getLoginSession: extensionProcedure.query(() =>
@@ -151,7 +200,7 @@ const appRouter = tc.router({
 
       const deviceState = device.state
 
-      const { url } = ctx.autofillSender
+      const url = resolveScopedSourceUrl(ctx.autofillSender, input.sourceUrl)
 
       if (!url || !deviceState) {
         return false // we can't do anything without a valid url
@@ -189,74 +238,95 @@ const appRouter = tc.router({
         return false
       }
 
-      saveLoginModalsStates.delete(ctx.autofillSender.key)
-      const webInputs = credentials.capturedInputEvents.map((captured) => {
-        return {
-          domPath: captured.cssSelector,
-          kind: captured.kind,
-          url,
-          domOrdinal: captured.domOrdinal
-        }
-      })
-
-      try {
-        await apolloClient.mutate<
-          AddWebInputsMutationResult,
-          AddWebInputsMutationVariables
-        >({
-          mutation: AddWebInputsDocument,
-          variables: {
-            webInputs
-          }
-        })
-      } catch (err) {
-        console.warn('error adding web inputs', err)
-      }
+      clearCompletedCaptureState(
+        ctx.autofillSender.navigationKey,
+        ctx.autofillSender.key
+      )
+      await persistWebInputs(credentials.capturedInputEvents, url)
 
       if (input.openInVault) {
         openVaultTab(`/secret/${secret.id}`)
       }
+    }),
+  updateLoginCredentials: contentProcedure
+    .input(updateLoginCredentialsFromContentScriptSchema)
+    .mutation(async ({ ctx, input }) => {
+      const tab = ctx.sender?.tab
+      const deviceState = device.state
+      if (!tab || !deviceState) {
+        throw new TRPCError({
+          code: 'UNAUTHORIZED',
+          message: 'Unlock your vault to update this login.'
+        })
+      }
+
+      const effectiveUrl = resolveScopedSourceUrl(
+        ctx.autofillSender,
+        input.sourceUrl
+      )
+      const updated = await updateLoginSecret({
+        deviceState,
+        secretId: input.secretId,
+        password: input.password,
+        username: input.username,
+        url: effectiveUrl
+      })
+
+      clearCompletedCaptureState(
+        ctx.autofillSender.navigationKey,
+        ctx.autofillSender.key
+      )
+      await persistWebInputs(input.capturedInputEvents, effectiveUrl)
+
+      if (input.openInVault) {
+        openVaultTab(`/secret/${updated.id}`)
+      }
+
+      return updated
     }),
   saveCapturedInputEvents: contentProcedure
     .input(capturedEventsPayloadSchema)
     .mutation(async ({ input, ctx }) => {
       const sender = getAutofillSender(ctx.sender, input.url)
       if (!sender) return
+
+      capturedInputsByDocument.set(ctx.autofillSender.key, input.inputEvents)
+      if (sender.isTopFrame) {
+        setNavigationCapturedInputs(
+          sender.tabId,
+          sender.navigationKey,
+          input.inputEvents
+        )
+      }
+
       if (navigator.onLine === false) {
         console.log('ignoring saving of inputs because we are offline')
         return
       }
 
-      capturedInputsByDocument.set(ctx.autofillSender.key, input.inputEvents)
-
-      const newWebInputs = input.inputEvents.map((captured) => {
-        return {
-          domPath: captured.cssSelector,
-          kind: captured.kind,
-          url: sender.url,
-          domOrdinal: captured.domOrdinal
-        }
-      })
-
-      //Update web inputs in DB
-      await apolloClient.mutate<
-        AddWebInputsMutationResult,
-        AddWebInputsMutationVariables
-      >({
-        mutation: AddWebInputsDocument,
-        variables: {
-          webInputs: newWebInputs
-        },
-        errorPolicy: 'ignore'
-      })
+      await persistWebInputs(input.inputEvents, sender.url)
     }),
   saveLoginCredentialsModalShown: contentProcedure
-    .input(loginCredentialSchema)
+    .input(saveLoginModalStateSchema)
     .mutation(async ({ input, ctx }) => {
-      saveLoginModalsStates.set(ctx.autofillSender.key, input)
+      const sender = ctx.autofillSender
+      const sourceUrl = resolveScopedSourceUrl(sender, input.sourceUrl)
+      setPendingSaveLoginModal(sender.tabId, sender.navigationKey, {
+        ...input,
+        mode: input.mode ?? 'create',
+        matchedSecretId: input.matchedSecretId ?? null,
+        sourceUrl
+      })
+      if (input.capturedInputEvents?.length) {
+        capturedInputsByDocument.set(sender.key, input.capturedInputEvents)
+        void persistWebInputs(input.capturedInputEvents, sourceUrl)
+      }
     }),
   hideLoginCredentialsModal: contentProcedure.mutation(async ({ ctx }) => {
-    saveLoginModalsStates.delete(ctx.autofillSender.key)
+    clearCompletedCaptureState(
+      ctx.autofillSender.navigationKey,
+      ctx.autofillSender.key
+    )
   }),
   addTOTPInput: contentProcedure
     .input(webInputElementSchema)
@@ -295,7 +365,8 @@ const appRouter = tc.router({
       const state = await getContentScriptInitialState(
         sender.url,
         sender.tabId,
-        sender.key
+        sender.key,
+        sender.isTopFrame
       )
       if (!state.extensionDeviceReady || !state.autofillEnabled) return null
       return classifyPasswordForm(input)
@@ -316,7 +387,8 @@ const appRouter = tc.router({
       const initialState = await getContentScriptInitialState(
         sender.url,
         sender.tabId,
-        sender.key
+        sender.key,
+        sender.isTopFrame
       )
       if (!initialState.autofillEnabled || !session || device.state !== session)
         return []
@@ -360,14 +432,25 @@ const appRouter = tc.router({
     .query(async ({ ctx, input }) => {
       const sender = getAutofillSender(ctx.sender, input)
       if (!sender) return null
-      return getContentScriptInitialState(sender.url, sender.tabId, sender.key)
+      return getContentScriptInitialState(
+        sender.url,
+        sender.tabId,
+        sender.key,
+        sender.isTopFrame
+      )
     }),
   getCapturedInputEvents: tcProcedure.query(async ({ ctx }) => {
     const sender = getAutofillSender(ctx.sender)
     if (!sender || !(await device.ensureUnlocked()))
       return { capturedInputEvents: [], inputsUrl: undefined }
+    const capturedInputEvents =
+      capturedInputsByDocument.get(sender.key) ??
+      (sender.isTopFrame
+        ? capturedInputsByNavigation.get(sender.navigationKey)
+        : undefined) ??
+      []
     return {
-      capturedInputEvents: capturedInputsByDocument.get(sender.key) ?? [],
+      capturedInputEvents,
       inputsUrl: sender.url
     }
   }),

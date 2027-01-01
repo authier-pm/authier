@@ -42,6 +42,9 @@ export interface ICSSSelectorDomOrdinal {
   domOrdinal: number
 }
 
+const escapeAttributeValue = (value: string) =>
+  value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+
 /**
  * very important
  *
@@ -51,14 +54,17 @@ export function getCssSelectorForInput(
 ): ICSSSelectorDomOrdinal {
   // we don't want to use id attribute as it can be dynamically generated, for example okta does it for their login forms
   let proposedSelector = element.tagName.toLowerCase()
-  if (element.name) {
-    proposedSelector += `[name="${element.name}"]`
+  const nameAttr = element.getAttribute('name')
+  if (nameAttr) {
+    proposedSelector += `[name="${escapeAttributeValue(nameAttr)}"]`
   }
-  if (element.className) {
-    proposedSelector += `[class="${element.className}"]`
+  const classAttr = element.getAttribute('class')
+  if (classAttr) {
+    proposedSelector += `[class="${escapeAttributeValue(classAttr)}"]`
   }
-  if (element.autocomplete) {
-    proposedSelector += `[autocomplete="${element.autocomplete}"]`
+  const autocompleteAttr = element.getAttribute('autocomplete')
+  if (autocompleteAttr) {
+    proposedSelector += `[autocomplete="${escapeAttributeValue(autocompleteAttr)}"]`
   }
 
   const inputsForProposedSelector = document.querySelectorAll(proposedSelector)
@@ -80,8 +86,9 @@ export function getSelectorForElement(
 ): ICSSSelectorDomOrdinal {
   let selector: ICSSSelectorDomOrdinal
   if (document.body.contains(target)) {
-    if (target.autocomplete && target.autocomplete !== 'off') {
-      const autocompleteSelector = `[autocomplete="${target.autocomplete}"]`
+    const autocompleteAttr = target.getAttribute('autocomplete')
+    if (autocompleteAttr && autocompleteAttr !== 'off') {
+      const autocompleteSelector = `[autocomplete="${escapeAttributeValue(autocompleteAttr)}"]`
       if (document.body.querySelectorAll(autocompleteSelector).length === 1) {
         return { css: autocompleteSelector, domOrdinal: 0 } // if the input has autocomplete, we always honor that. There are websites that generate ids for elements randomly
       }
