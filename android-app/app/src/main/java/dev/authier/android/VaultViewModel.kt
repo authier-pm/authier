@@ -286,6 +286,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         actionGeneration++
         activeJob?.cancel()
         masterKey = null
+        SmsCodeRelay.clearRecent()
         unlockStore.clearSession()
         state.value = state.value.copy(unlocked = false, items = emptyList(), devices = emptyList(), approvals = emptyList(), busy = false, error = null, errorDetails = null, notice = null, lockGeneration = state.value.lockGeneration + 1)
     }
@@ -469,6 +470,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             persist(snapshot.copy(relaySmsCodes = enabled))
             if (enabled) SmsModelDownload.ensure(getApplication())
             else {
+                SmsCodeRelay.clearRecent()
                 SmsModelDownload.cancel(getApplication())
                 AndroidSmsCodeExtractor.close()
             }
@@ -487,6 +489,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         withContext(Dispatchers.IO) { unlockStore.clear(); store.clear() }
         snapshot = VaultSnapshot()
         masterKey = null
+        SmsCodeRelay.clearRecent()
         state.value = VaultUiState(notice = if (revoked.isFailure) "Local vault removed. The server could not confirm sign-out; you can revoke this device from another Authier app." else null)
     }
 

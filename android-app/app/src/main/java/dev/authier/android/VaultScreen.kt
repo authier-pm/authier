@@ -1,11 +1,14 @@
 package dev.authier.android
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,13 +35,15 @@ import kotlinx.coroutines.delay
 import java.net.URI
 
 @Composable
-fun VaultScreen(state: VaultUiState, model: VaultViewModel) {
+fun VaultScreen(state: VaultUiState, model: VaultViewModel, onOpenSmsSync: () -> Unit = {}) {
     var query by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("LOGIN_CREDENTIALS") }
     var selected by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<SecretContent?>(null) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var editingKind by remember { mutableStateOf("LOGIN_CREDENTIALS") }
+    val context = LocalContext.current
+    val smsSyncActive = state.smsRelayEnabled && ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
     val visible = state.items.filter { it.record.kind == kind && "${it.content.label} ${it.content.username} ${it.content.url}".contains(query, ignoreCase = true) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp, 18.dp, 24.dp, 100.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -70,6 +75,17 @@ fun VaultScreen(state: VaultUiState, model: VaultViewModel) {
                     VaultCategory("Passwords", state.items.count { it.record.kind == "LOGIN_CREDENTIALS" }, kind == "LOGIN_CREDENTIALS", Modifier.weight(1f)) { kind = "LOGIN_CREDENTIALS" }
                     VaultCategory("2FA codes", state.items.count { it.record.kind == "TOTP" }, kind == "TOTP", Modifier.weight(1f)) { kind = "TOTP" }
                     VaultCategory("Passkeys", state.items.count { it.record.kind == "PASSKEY" }, kind == "PASSKEY", Modifier.weight(1f)) { kind = "PASSKEY" }
+                }
+                Spacer(Modifier.height(14.dp))
+                Surface(onClick = onOpenSmsSync, shape = RoundedCornerShape(14.dp), color = Panel, border = androidx.compose.foundation.BorderStroke(1.dp, if (smsSyncActive) Mint.copy(alpha = .45f) else Border.copy(alpha = .6f))) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Outlined.Sms, null, tint = Mint, modifier = Modifier.size(20.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Cross-device SMS code sync", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(if (smsSyncActive) "Active · syncing SMS verification codes to desktop browsers" else "Sync incoming SMS verification codes to desktop browsers", color = Muted, fontSize = 11.sp)
+                        }
+                        Icon(Icons.Outlined.ChevronRight, "Open cross-device SMS sync", tint = Muted, modifier = Modifier.size(18.dp))
+                    }
                 }
                 Spacer(Modifier.height(20.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

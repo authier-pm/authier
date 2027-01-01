@@ -13,6 +13,9 @@ import dev.authier.android.crypto.AuthierCrypto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -24,9 +27,22 @@ import javax.crypto.SecretKey
 @Serializable
 internal data class RelayedCodePayload(val v: Int = 1, val code: String, val sender: String, val receivedAt: Long)
 
+/** In-memory only status for confirming cross-device SMS sync in the UI; never persisted or logged. */
+data class RelayedSmsNotice(val sender: String, val syncedAt: Long)
+
 object SmsCodeRelay {
     const val LIFETIME_MS = 10 * 60 * 1000L
     private const val CHANNEL = "sms-code-relay"
+    private val mutableRecentSync = MutableStateFlow<RelayedSmsNotice?>(null)
+    val recentSync: StateFlow<RelayedSmsNotice?> = mutableRecentSync.asStateFlow()
+
+    internal fun recordSynced(sender: String, syncedAt: Long = System.currentTimeMillis()) {
+        mutableRecentSync.value = RelayedSmsNotice(senderLabel(sender), syncedAt)
+    }
+
+    internal fun clearRecent() {
+        mutableRecentSync.value = null
+    }
 
     internal fun senderLabel(address: String): String =
         address.replace(Regex("\\s+"), " ").trim().take(64).ifBlank { "Unknown sender" }
@@ -49,7 +65,9 @@ object SmsCodeRelay {
         if (!current.relaySmsCodes || current.sealedTokens != snapshot.sealedTokens) return
         val key = VaultUnlockStore(context).restore(current) ?: return
         val encrypted = encrypt(key, snapshot.encryptionSalt, code, sender, receivedAt)
-        SmsCodeRelayWorker.enqueue(context, UUID.randomUUID().toString(), encrypted, receivedAt + LIFETIME_MS)
+        val label = senderLabel(sender)
+        recordSynced(label, receivedAt)
+        SmsCodeRelayWorker.enqueue(context, UUID.randomUUID().toString(), encrypted, receivedAt + LIFETIME_MS, label)
     }
 
     internal fun notification(context: Context): Notification {
@@ -96,6 +114,7 @@ class SmsCodeRelayWorker(context: Context, params: WorkerParameters) : Coroutine
         if (System.currentTimeMillis() >= inputData.getLong(EXPIRES_AT, 0)) return Result.success()
         return try {
             withSavedSession(VaultStore(applicationContext)) { api -> api.relayVerificationCode(id, encrypted) }
+            inputData.getString(SENDER)?.let { SmsCodeRelay.recordSynced(it) }
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -113,11 +132,12 @@ class SmsCodeRelayWorker(context: Context, params: WorkerParameters) : Coroutine
         private const val ID = "id"
         private const val ENCRYPTED = "encrypted"
         private const val EXPIRES_AT = "expiresAt"
+        private const val SENDER = "sender"
         private const val NOTIFICATION_ID = 7_104
 
-        fun enqueue(context: Context, id: String, encrypted: String, expiresAt: Long) {
+        fun enqueue(context: Context, id: String, encrypted: String, expiresAt: Long, sender: String = "") {
             val work = OneTimeWorkRequestBuilder<SmsCodeRelayWorker>()
-                .setInputData(workDataOf(ID to id, ENCRYPTED to encrypted, EXPIRES_AT to expiresAt))
+                .setInputData(workDataOf(ID to id, ENCRYPTED to encrypted, EXPIRES_AT to expiresAt, SENDER to sender))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .setBackoffCriteria(BackoffPolicy.LINEAR, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)

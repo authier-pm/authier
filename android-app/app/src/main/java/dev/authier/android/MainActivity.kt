@@ -94,7 +94,7 @@ fun AuthierApp(model: VaultViewModel, initialTab: Int = 0, notificationRequest: 
             if (!state.unlocked) key(state.lockGeneration) { AuthScreen(state, model) }
             else if (state.requiresApprovalSetup) NewDeviceApprovalSetupScreen(state, model::changePolicy, model::lock)
             else when (tab) {
-                0 -> VaultScreen(state, model)
+                0 -> VaultScreen(state, model) { tab = 1; model.loadDevices() }
                 1 -> DevicesScreen(state, model)
                 else -> SettingsScreen(state, model)
             }

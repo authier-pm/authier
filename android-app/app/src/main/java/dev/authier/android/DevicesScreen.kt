@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun DevicesScreen(state: VaultUiState, model: VaultViewModel) {
-    DeviceManagementScreen(state, model::loadDevices, model::decideApproval, model::removeDevice, model::setMasterDevice)
+    DeviceManagementScreen(state, model::loadDevices, model::decideApproval, model::removeDevice, model::setMasterDevice) {
+        SmsRelaySettings(state, model)
+    }
 }
 
 @Composable
@@ -28,13 +30,15 @@ internal fun DeviceManagementScreen(
     onDecideApproval: (Int, Boolean) -> Unit,
     onRemove: (String) -> Unit,
     onSetMaster: (String) -> Unit,
+    smsSync: (@Composable () -> Unit)? = null,
 ) {
     var removing by remember { mutableStateOf<DeviceInfo?>(null) }
     var newMaster by remember { mutableStateOf<DeviceInfo?>(null) }
     var sortOrder by rememberSaveable { mutableStateOf(DeviceSortOrder.LAST_SYNC_NEWEST) }
     val sortedDevices = remember(state.devices, sortOrder) { sortOrder.sort(state.devices) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { ScreenHeading("Your devices", "Choose who can access your encrypted vault.", onRefresh) }
+        item { ScreenHeading("Your devices", "Manage paired desktop browsers, cross-device SMS code sync, and trusted-device approvals.", onRefresh) }
+        if (smsSync != null) item { smsSync() }
         item {
             Text(
                 if (state.isCurrentDeviceMaster) "This is your master device. You can transfer this role to another connected device."

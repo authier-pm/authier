@@ -1,6 +1,7 @@
 package dev.authier.android
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,6 +24,7 @@ fun SettingsScreen(state: VaultUiState, model: VaultViewModel) {
     var discard by remember { mutableStateOf<PendingWrite?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item { ScreenHeading("Vault settings", state.email) }
+        item { SmsRelaySettings(state, model) }
         item { AndroidAutofillSettings(demo = state.demo) }
         item { AndroidPasskeySettings(demo = state.demo) }
         item {
@@ -43,7 +45,6 @@ fun SettingsScreen(state: VaultUiState, model: VaultViewModel) {
         item {
             UnlockSettings(state, model)
         }
-        item { SmsRelaySettings(state, model) }
 
         item {
             SettingSection("NEW DEVICE ACCESS", "Choose how to approve each new device. Select one method or enable both.") {
@@ -63,6 +64,7 @@ fun SettingsScreen(state: VaultUiState, model: VaultViewModel) {
         item {
             if (!state.demo) OutlinedButton(model::reconnect, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Reconnect server session") }
             OutlinedButton({ signOut = true }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Logout, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Sign out & remove local vault") }
+            OutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.authier.pm/privacy-policy"))) }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Privacy policy & account deletion") }
             Text("Authier for Android · ${BuildConfig.VERSION_NAME}", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 18.dp))
         }
     }

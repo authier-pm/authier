@@ -5,6 +5,7 @@ import webAutofillScreenshot from '../../../docs/screenshots/android-autofill-we
 import unlockSettingsScreenshot from '../../../docs/screenshots/android-unlock-settings.png'
 import fingerprintScreenshot from '../../../docs/screenshots/android-fingerprint-unlock.png'
 import smsRelayScreenshot from '../../../docs/screenshots/android-sms-relay-settings.png'
+import smsDisclosureScreenshot from '../../../docs/screenshots/android-sms-disclosure.png'
 import smsModelDownloadScreenshot from '../../../docs/screenshots/android-sms-model-download.png'
 import automaticFingerprintScreenshot from '../../../docs/screenshots/android-fingerprint-auto-prompt.png'
 import passwordFallbackScreenshot from '../../../docs/screenshots/android-fingerprint-password-fallback.png'
@@ -130,7 +131,13 @@ const screens = [
     title: 'SMS codes to browsers',
     image: smsRelayScreenshot,
     description:
-      'Opt in to send verification codes from incoming texts, end-to-end encrypted, to the browser extension while the vault is unlocked.'
+      'Surfaced on the Vault screen and at the top of the Devices tab right above paired desktop browsers. Opt in to synchronize incoming SMS verification codes end-to-end encrypted with live sync confirmation while the vault is unlocked.'
+  },
+  {
+    title: 'SMS prominent disclosure',
+    image: smsDisclosureScreenshot,
+    description:
+      'Before requesting the Android RECEIVE_SMS permission, Authier displays a prominent disclosure explaining how verification codes are extracted locally and relayed end-to-end encrypted.'
   },
   {
     title: 'Additional SMS languages',

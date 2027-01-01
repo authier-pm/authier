@@ -14,12 +14,12 @@ val smsTestAssets by tasks.registering(Copy::class) {
 
 android {
     namespace = "dev.authier.android"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "27.1.12297006"
     defaultConfig {
         applicationId = "dev.authier.android"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = providers.gradleProperty("authierVersionCode").orElse("1000").get().toInt()
         versionName = providers.gradleProperty("authierVersionName").orElse("0.1.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -13,8 +13,10 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 @Composable
 fun AndroidPasskeySettings(demo: Boolean = false) {
     val context = LocalContext.current
-    fun isEnabled(): Boolean = Build.VERSION.SDK_INT >= 34 && context.getSystemService(android.credentials.CredentialManager::class.java)
-        ?.isEnabledCredentialProviderService(ComponentName(context, PasskeyProviderService::class.java)) == true
+    fun isEnabled(): Boolean = Build.VERSION.SDK_INT >= 34 && runCatching {
+        context.getSystemService(android.credentials.CredentialManager::class.java)
+            ?.isEnabledCredentialProviderService(ComponentName(context, PasskeyProviderService::class.java)) == true
+    }.getOrDefault(false)
     var enabled by remember { mutableStateOf(isEnabled()) }
     LifecycleResumeEffect(context) {
         enabled = isEnabled()
