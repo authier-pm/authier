@@ -31,7 +31,7 @@ export function UnlockDeviceForm({ onUnlocked }: { onUnlocked: () => void }) {
   })
 
   const password = watch('password')
-  const { setDeviceState, lockedState, device } = useContext(DeviceStateContext)
+  const { lockedState, device } = useContext(DeviceStateContext)
 
   useEffect(() => {
     if (lockedState === null) {
@@ -47,22 +47,15 @@ export function UnlockDeviceForm({ onUnlocked }: { onUnlocked: () => void }) {
     setIsSubmitting(true)
 
     try {
-      const { addDeviceSecret, masterEncryptionKey } =
-        await decryptDeviceSecretWithPassword(values.password, lockedState)
-
-      if (!addDeviceSecret) {
-        throw new Error(t`Incorrect password`)
-      }
-
-      setDeviceState({
-        masterEncryptionKey: await cryptoKeyToString(masterEncryptionKey),
-        ...lockedState,
-        authSecret: addDeviceSecret
+      await device.unlock(async (snapshot) => {
+        const { addDeviceSecret, masterEncryptionKey } =
+          await decryptDeviceSecretWithPassword(values.password, snapshot)
+        if (!addDeviceSecret) throw new Error(t`Incorrect password`)
+        return {
+          masterEncryptionKey: await cryptoKeyToString(masterEncryptionKey),
+          authSecret: addDeviceSecret
+        }
       })
-
-      if (lockedState.vaultLockTimeoutSeconds) {
-        device.startLockInterval(lockedState.vaultLockTimeoutSeconds)
-      }
 
       onUnlocked()
     } catch (err) {

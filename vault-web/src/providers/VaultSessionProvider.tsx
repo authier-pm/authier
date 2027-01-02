@@ -7,6 +7,7 @@ import {
   readRememberedVault,
   rememberVault
 } from '@shared/rememberedVault'
+import { cleanupLegacyVault } from '@/lib/legacyVaultCleanup'
 import { sessionBootstrapSchema } from '@shared/orpc/schemas'
 import { z } from 'zod'
 import {
@@ -181,7 +182,7 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
     sessionEpochRef.current += 1
     syncCursorRef.current = undefined
     deletedVersionsRef.current.clear()
-    void forgetRememberedVault()
+    const forgotten = forgetRememberedVault()
     setAccessToken(null)
     setSession(null)
     setMasterKey(null)
@@ -189,18 +190,23 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
     setDecryptedSecrets([])
     setSkippedSecretsCount(0)
     setRefreshToken(null)
+    return forgotten
   }
 
   const clearVaultSession = () => {
-    clearUnlockedSession()
+    const forgotten = clearUnlockedSession()
     setRefreshToken(null)
     setLockedState(null)
+    return forgotten
   }
 
   useEffect(() => {
-    const unsubscribe = onUnauthorizedSession(clearVaultSession)
+    const unsubscribe = onUnauthorizedSession(() => {
+      void clearVaultSession()
+    })
     return () => {
       unsubscribe()
+      sessionEpochRef.current += 1
       setAccessToken(null)
     }
   }, [])
@@ -289,8 +295,11 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
 
   const completeAuthenticatedSession = async (
     authenticatedSession: AuthenticatedSession,
-    options: SessionAuthOptions
+    options: SessionAuthOptions,
+    shouldComplete = () => true
   ) => {
+    await cleanupLegacyVault()
+    if (!shouldComplete()) return
     sessionEpochRef.current += 1
     syncCursorRef.current = undefined
     deletedVersionsRef.current.clear()
@@ -370,12 +379,16 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
     })
 
     if (!shouldComplete()) return
-    await completeAuthenticatedSession(authenticatedSession, {
-      email,
-      encryptionSalt,
-      authSecretEncrypted,
-      masterEncryptionKey
-    })
+    await completeAuthenticatedSession(
+      authenticatedSession,
+      {
+        email,
+        encryptionSalt,
+        authSecretEncrypted,
+        masterEncryptionKey
+      },
+      shouldComplete
+    )
   }
 
   useEffect(() => {
@@ -436,9 +449,15 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!session || !masterKey) return
     let cancelled = false
-    void cryptoKeyToString(masterKey).then(async (serializedKey) => {
-      if (!cancelled) await rememberVault({ session, masterKey: serializedKey })
-    })
+    const epoch = sessionEpochRef.current
+    void cryptoKeyToString(masterKey)
+      .then(async (serializedKey) => {
+        if (!cancelled && epoch === sessionEpochRef.current)
+          await rememberVault({ session, masterKey: serializedKey })
+      })
+      .catch((error: unknown) =>
+        console.warn('Unable to remember vault session', error)
+      )
     return () => {
       cancelled = true
     }
@@ -522,15 +541,20 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
     })
 
     if (!shouldComplete()) return
-    await completeAuthenticatedSession(authenticatedSession, {
-      email,
-      encryptionSalt: challenge.encryptionSalt,
-      authSecretEncrypted: nextDeviceSecrets.addDeviceSecretEncrypted,
-      masterEncryptionKey
-    })
+    await completeAuthenticatedSession(
+      authenticatedSession,
+      {
+        email,
+        encryptionSalt: challenge.encryptionSalt,
+        authSecretEncrypted: nextDeviceSecrets.addDeviceSecretEncrypted,
+        masterEncryptionKey
+      },
+      shouldComplete
+    )
   }
 
   const submitLogin = async (email: string, password: string) => {
+    await cleanupLegacyVault()
     setIsBusy(true)
 
     try {
@@ -622,6 +646,7 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
     password: string,
     config = defaultMasterDeviceResetConfig
   ) => {
+    await cleanupLegacyVault()
     setIsBusy(true)
 
     try {
@@ -659,6 +684,7 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
   }
 
   const unlockVault = async (password: string) => {
+    await cleanupLegacyVault()
     if (!lockedState) {
       throw new Error('No locked vault available')
     }
@@ -800,7 +826,7 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
   }
 
   const lockVault = () => {
-    clearUnlockedSession()
+    void clearUnlockedSession()
   }
 
   const logout = async () => {
@@ -809,7 +835,7 @@ export function VaultSessionProvider({ children }: { children: ReactNode }) {
         await orpcClient.auth.logout({})
       }
     } finally {
-      clearVaultSession()
+      await clearVaultSession()
     }
   }
 

@@ -1,7 +1,17 @@
-vi.mock('@shared/rememberedVault', () => ({
-  rememberVault: vi.fn().mockResolvedValue(undefined),
-  readRememberedVault: vi.fn().mockResolvedValue(null),
-  forgetRememberedVault: vi.fn().mockResolvedValue(undefined)
+vi.mock('@shared/rememberedVault', async () => {
+  const actual = await vi.importActual<
+    typeof import('@shared/rememberedVault')
+  >('@shared/rememberedVault')
+  return {
+    ...actual,
+    configureRememberedVaultCookieStore: vi.fn(),
+    rememberVault: vi.fn().mockResolvedValue(undefined),
+    readRememberedVault: vi.fn().mockResolvedValue(null),
+    forgetRememberedVault: vi.fn().mockResolvedValue(undefined)
+  }
+})
+vi.mock('@src/background/legacyVaultCleanup', () => ({
+  cleanupLegacyVault: vi.fn().mockResolvedValue(undefined)
 }))
 import { mockDate, unmockDate } from 'proxy-date'
 import { beforeAll, afterAll, vi } from 'vitest'

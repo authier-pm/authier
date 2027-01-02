@@ -239,7 +239,11 @@ handler. Its deliberately broad saved username selector also matches the OTP
 boxes. The browser test verifies that the picker disappears on the second step,
 checks every filled digit, and captures `docs/screenshots/bitfinex-totp.png`.
 
-The `remembered-session` scenario renders the unlocked popup using the shared encrypted IndexedDB snapshot store. Reloading restores it without a password prompt. Its Playwright test captures `docs/screenshots/remembered-session-restart.png`.
+The `remembered-session` scenario renders the unlocked popup using the shared split-key (OPFS + cookie) snapshot store. Restarting the browser restores it without a password prompt. Its Playwright test captures `docs/screenshots/remembered-session-restart.png`.
+
+The built-extension regression `tests/security/vaultKeyPersistence.spec.ts` reproduces the legacy LevelDB key remnant, runs the real upgrade cleanup, verifies split-key restoration across browser restart and extension reload, checks that a profile copy without the cookie stays locked, exercises lock/logout scrubbing, and scans the closed profile for synthetic key bytes. Build with `API_URL=https://api.authier.pm/graphql pnpm prodBuild`, then run `pnpm exec playwright test --config playwrightSecurity.config.ts vaultKeyPersistence.spec.ts`. All account traffic is mocked.
+
+For the web vault's real Worker cleanup and split-key browser profile check, build `vault-web`, then run `pnpm exec playwright test --config playwrightVaultWeb.config.ts` from `web-extension`. This verifies same-origin clearing of historical IndexedDB key files, preservation of the public device identity, and split-key persistence and logout scrubbing. Browser tests use disposable profiles and synthetic keys; they do not test physical disk recovery.
 
 The `passkey-vault` scenario renders the production passkey table and label editor,
 including the website and account without exposing key material. Its Playwright

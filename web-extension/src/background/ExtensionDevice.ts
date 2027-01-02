@@ -1,8 +1,11 @@
 import {
+  configureRememberedVaultCookieStore,
   forgetRememberedVault,
   readRememberedVault,
   rememberVault
 } from '@shared/rememberedVault'
+import { createExtensionOffscreenCookieStore } from './extensionCookieStore'
+import { cleanupLegacyVault } from './legacyVaultCleanup'
 import { backgroundStateSerializableLockedSchema } from './backgroundSchemas'
 import { isSupportedSecretKind } from '@shared/secretKinds'
 import {
@@ -94,9 +97,9 @@ export const log = debug('au:Device')
 // The plaintext `decryptedSecrets` cache is derived on demand via
 // `getAllSecretsDecrypted()` and must never hit disk: strip it from every
 // `storage.session` write. Restored states recompute it in `initialize()`.
-// (Raw `masterEncryptionKey`/`authSecret` still persist in session storage so
-// the service worker can survive restarts; moving those to OS-keystore-held
-// non-extractable keys is tracked follow-up work.)
+// Remembered vault snapshots are encrypted with a split key: one half lives
+// in OPFS (unlinked immediately on lock/logout) and the other in an
+// OS-keyring-encrypted extension cookie (Chromium MV3).
 export const toPersistedBackgroundState = (
   state: object | null | undefined
 ) => {
@@ -118,6 +121,13 @@ const toolbarAction = browser.action ?? browser.browserAction
 export const isRunningInBgServiceWorker =
   typeof window === 'undefined' ||
   location.pathname.endsWith('/backgroundPage.html')
+
+if (
+  typeof document === 'undefined' &&
+  location.protocol === 'chrome-extension:'
+) {
+  configureRememberedVaultCookieStore(createExtensionOffscreenCookieStore())
+}
 
 export const VAULT_LOCK_ALARM = 'lock-authier-vault'
 
@@ -409,12 +419,19 @@ export class DeviceState implements IBackgroundStateSerializable {
   }
 
   async save() {
+    await cleanupLegacyVault()
     //TODO: Fix perf
     await this.restorePendingSecrets()
     const decryptedSecrets = await this.getAllSecretsDecrypted()
     if (device.state !== this) return
     device.lockedState = null
     this.decryptedSecrets = decryptedSecrets
+    const rememberedSnapshot =
+      backgroundStateSerializableLockedSchema.parse(this)
+    const maxAgeSeconds =
+      typeof this.lockTimeEnd === 'number' && Number.isFinite(this.lockTimeEnd)
+        ? Math.ceil((this.lockTimeEnd - Date.now()) / 1000)
+        : undefined
     await Promise.all([
       browser.storage.session.set({
         backgroundState: toPersistedBackgroundState(this),
@@ -422,7 +439,10 @@ export class DeviceState implements IBackgroundStateSerializable {
       }),
       setAutofillCredentialsEnabled(this.autofillCredentialsEnabled),
       saveLockedVaultSnapshot(this),
-      rememberVault(backgroundStateSerializableLockedSchema.parse(this))
+      rememberVault(
+        rememberedSnapshot,
+        maxAgeSeconds !== undefined ? { maxAgeSeconds } : undefined
+      )
     ])
     if (isRunningInBgServiceWorker) {
       const icon = browser.runtime.getURL('icon-48.png')
@@ -806,29 +826,41 @@ class ExtensionDevice {
     this.isInitialized = false
     this.state?.destroy()
     this.state = null
-    const [id, storage, persistedLockedState, rememberedSnapshot] =
-      await Promise.all([
-        this.getDeviceId(),
-        browser.storage.session.get() as Promise<{
-          backgroundState: IBackgroundStateSerializable | null
-          lockedState: IBackgroundStateSerializableLocked | null
-        }>,
-        readLockedVaultSnapshot(),
-        readRememberedVault()
-      ])
-    this.lockedState = storage.lockedState ?? persistedLockedState
+    await cleanupLegacyVault()
+    const [id, persistedLockedState] = await Promise.all([
+      this.getDeviceId(),
+      readLockedVaultSnapshot()
+    ])
+    // Read the live session after device-ID/migration I/O, and re-read after
+    // restoring a remembered snapshot so a concurrent login or lock wins.
+    let storage = (await browser.storage.session.get()) as {
+      backgroundState: IBackgroundStateSerializable | null
+      lockedState: IBackgroundStateSerializableLocked | null
+    }
     this.id = id
-    const remembered =
-      backgroundStateSerializableLockedSchema.safeParse(rememberedSnapshot)
-    let storedState: IBackgroundStateSerializable | null = remembered.success
-      ? remembered.data
-      : null
+    this.lockedState = storage.lockedState ?? persistedLockedState
+    let storedState: IBackgroundStateSerializable | null =
+      storage.backgroundState ?? null
 
-    if (storage.backgroundState) {
-      storedState = storage.backgroundState
-    } else if (storage.lockedState) {
+    if (storage.lockedState) {
       this.lockedState = storage.lockedState
       storedState = null
+    } else if (!storedState) {
+      const rememberedSnapshot = await readRememberedVault()
+      storage = (await browser.storage.session.get()) as {
+        backgroundState: IBackgroundStateSerializable | null
+        lockedState: IBackgroundStateSerializableLocked | null
+      }
+      if (storage.backgroundState) {
+        storedState = storage.backgroundState
+      } else if (storage.lockedState) {
+        this.lockedState = storage.lockedState
+        storedState = null
+      } else {
+        const remembered =
+          backgroundStateSerializableLockedSchema.safeParse(rememberedSnapshot)
+        storedState = remembered.success ? remembered.data : null
+      }
     }
 
     // Never decrypt or re-persist a timed-out snapshot, including legacy
@@ -905,6 +937,7 @@ class ExtensionDevice {
   async clearLocalStorage() {
     const state = this.state
     this.state = null
+    this.lockedState = null
     state?.destroy()
     if (state) {
       state.masterEncryptionKey = ''
@@ -1129,6 +1162,24 @@ class ExtensionDevice {
     await this.restoreVaultLockTimer()
     if (!this.state) return
     await this.state.save()
+  }
+
+  async unlock(
+    resolveKeys: (
+      snapshot: IBackgroundStateSerializableLocked
+    ) => Promise<
+      Pick<IBackgroundStateSerializable, 'masterEncryptionKey' | 'authSecret'>
+    >
+  ) {
+    const snapshot = this.lockedState
+    if (!snapshot || this.state) throw new Error('Vault session changed')
+    await cleanupLegacyVault()
+    const keys = await resolveKeys(snapshot)
+    // A password derivation can finish after logout or another window changes
+    // the account. Check immediately before installing the unlocked session.
+    if (this.lockedState !== snapshot || this.state)
+      throw new Error('Vault session changed. Try unlocking again.')
+    await this.save({ ...snapshot, ...keys })
   }
 
   async commitPasswordRotation(

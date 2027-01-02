@@ -115,6 +115,10 @@ function getFirefoxManifestV2(
   }
 }
 
+type ChromeManifestV3 = Omit<Manifest.WebExtensionManifest, 'permissions'> & {
+  permissions?: Array<Manifest.Permission | 'offscreen'>
+}
+
 export async function getManifest(options: ManifestOptions = {}) {
   const pkg = (await fs.readJSON(dir('package.json'))) as typeof PkgType
 
@@ -124,7 +128,7 @@ export async function getManifest(options: ManifestOptions = {}) {
 
   // update this file to update this manifest.json
   // can also be conditional based on your need
-  const manifest: Manifest.WebExtensionManifest = {
+  const manifest: ChromeManifestV3 = {
     manifest_version: 3,
     minimum_chrome_version: '111',
     name: pkg.displayName,
@@ -161,6 +165,8 @@ export async function getManifest(options: ManifestOptions = {}) {
     permissions: [
       'activeTab',
       'storage',
+      'browsingData',
+      'offscreen',
       'alarms',
       'tabs',
       'clipboardRead',
