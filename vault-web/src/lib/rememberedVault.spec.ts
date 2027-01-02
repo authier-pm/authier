@@ -216,3 +216,30 @@ it('uses OPFS-only mode on Firefox moz-extension origins and scrubs immediately 
   expect(opfs.files.has(REMEMBERED_VAULT_OPFS_FILE)).toBe(false)
   expect(await firefoxStore.readRememberedVault()).toBeNull()
 })
+
+it('fails closed without throwing when OPFS is blocked (e.g. Firefox Private Browsing)', async () => {
+  const cookieStore = {
+    get: vi.fn().mockResolvedValue(null),
+    set: vi.fn().mockResolvedValue(true),
+    delete: vi.fn().mockResolvedValue(undefined)
+  }
+  const privateStore = createRememberedVault({
+    getCookieStore: () => cookieStore,
+    getDirectory: async () => {
+      throw new DOMException(
+        'Security error when calling GetDirectory',
+        'SecurityError'
+      )
+    },
+    getProtocol: () => 'https:'
+  })
+
+  await expect(
+    privateStore.rememberVault({ masterKey: 'private-key' })
+  ).resolves.toBeUndefined()
+  expect(cookieStore.set).not.toHaveBeenCalled()
+  expect(await privateStore.readRememberedVault()).toBeNull()
+
+  await expect(privateStore.forgetRememberedVault()).resolves.toBeUndefined()
+  expect(cookieStore.delete).toHaveBeenCalledWith(REMEMBERED_VAULT_COOKIE_NAME)
+})

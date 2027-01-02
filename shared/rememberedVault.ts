@@ -82,11 +82,16 @@ const decodeBase64Strict = (value: string): Uint8Array<ArrayBuffer> | null => {
   }
 }
 
-const isNotFoundError = (error: unknown) =>
+const isErrorName = (error: unknown, name: string) =>
   typeof error === 'object' &&
   error !== null &&
   'name' in error &&
-  error.name === 'NotFoundError'
+  error.name === name
+
+const isNotFoundError = (error: unknown) => isErrorName(error, 'NotFoundError')
+
+const isOpfsUnavailableError = (error: unknown) =>
+  isErrorName(error, 'SecurityError')
 
 const readOpfsText = async (
   directory: FileSystemDirectoryHandle,
@@ -178,10 +183,27 @@ export const createRememberedVault = (config: RememberedVaultConfig = {}) => {
   // split the wrapping key between OPFS and an OS-keyring-encrypted cookie.
   const isFileOnlyOrigin = () => getProtocol() === 'moz-extension:'
 
-  const getDirectory = () =>
-    config.getDirectory
-      ? config.getDirectory()
-      : navigator.storage.getDirectory()
+  // OPFS throws SecurityError in Firefox Private Browsing / "Never remember
+  // history". Fail closed (no disk persistence) instead of breaking unlock/lock.
+  const tryGetDirectory =
+    async (): Promise<FileSystemDirectoryHandle | null> => {
+      let loader: (() => Promise<FileSystemDirectoryHandle>) | null = null
+      if (config.getDirectory) {
+        loader = config.getDirectory
+      } else if (
+        typeof navigator !== 'undefined' &&
+        navigator.storage?.getDirectory
+      ) {
+        loader = () => navigator.storage.getDirectory()
+      }
+      if (!loader) return null
+      try {
+        return await loader()
+      } catch (error) {
+        if (isOpfsUnavailableError(error)) return null
+        throw error
+      }
+    }
 
   const getCookieStore = () =>
     config.getCookieStore ? config.getCookieStore() : documentCookieStore
@@ -221,12 +243,14 @@ export const createRememberedVault = (config: RememberedVaultConfig = {}) => {
 
     const mode: RememberedVaultMode = isFileOnlyOrigin() ? 'file-only' : 'split'
     const startState = await withStorageLock(async () => {
-      const directory = await getDirectory()
+      const directory = await tryGetDirectory()
+      if (!directory) return null
       return {
         epoch: await readEpoch(directory),
         writeSeq: ++localWriteSeq
       }
     })
+    if (!startState) return
 
     const fileHalf = crypto.getRandomValues(new Uint8Array(KEY_HALF_BYTES))
     const cookieHalf =
@@ -262,7 +286,8 @@ export const createRememberedVault = (config: RememberedVaultConfig = {}) => {
     // Re-check epoch and sequence inside the storage lock so a lock/logout or
     // newer save during encryption cannot be overwritten by a stale write.
     await withStorageLock(async () => {
-      const directory = await getDirectory()
+      const directory = await tryGetDirectory()
+      if (!directory) return
       const currentEpoch = await readEpoch(directory)
       if (
         currentEpoch !== startState.epoch ||
@@ -312,7 +337,8 @@ export const createRememberedVault = (config: RememberedVaultConfig = {}) => {
 
   const readRememberedVault = async (): Promise<unknown> => {
     const loaded = await withStorageLock(async () => {
-      const directory = await getDirectory()
+      const directory = await tryGetDirectory()
+      if (!directory) return null
       const epoch = await readEpoch(directory)
       const raw = await readOpfsText(directory, REMEMBERED_VAULT_OPFS_FILE)
       if (!raw) return null
@@ -392,7 +418,8 @@ export const createRememberedVault = (config: RememberedVaultConfig = {}) => {
     }
 
     const stillCurrent = await withStorageLock(async () => {
-      const directory = await getDirectory()
+      const directory = await tryGetDirectory()
+      if (!directory) return false
       return (await readEpoch(directory)) === loaded.epoch
     })
     return stillCurrent ? snapshot : null
@@ -401,15 +428,18 @@ export const createRememberedVault = (config: RememberedVaultConfig = {}) => {
   const forgetRememberedVault = async () => {
     await withStorageLock(async () => {
       localWriteSeq += 1
-      const directory = await getDirectory()
-      const tasks: Array<Promise<unknown>> = [
-        writeOpfsText(
-          directory,
-          REMEMBERED_VAULT_EPOCH_FILE,
-          crypto.randomUUID()
-        ),
-        removeOpfsFile(directory, REMEMBERED_VAULT_OPFS_FILE)
-      ]
+      const directory = await tryGetDirectory()
+      const tasks: Array<Promise<unknown>> = []
+      if (directory) {
+        tasks.push(
+          writeOpfsText(
+            directory,
+            REMEMBERED_VAULT_EPOCH_FILE,
+            crypto.randomUUID()
+          ),
+          removeOpfsFile(directory, REMEMBERED_VAULT_OPFS_FILE)
+        )
+      }
       if (!isFileOnlyOrigin()) {
         tasks.push(getCookieStore().delete(REMEMBERED_VAULT_COOKIE_NAME))
       }
