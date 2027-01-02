@@ -7,6 +7,7 @@ import {
 } from './verificationCodes'
 import { fetchRelayedVerificationCodes } from './relayedVerificationCodes'
 import { handleGeneratedPasswordHistoryMessage } from './generatedPasswordHistory'
+import { isOffscreenCookieMessage } from './offscreenCookieProtocol'
 import { apolloClient } from '@src/apollo/apolloClient'
 import {
   AddWebInputsDocument,
@@ -495,6 +496,8 @@ createChromeHandler({
 console.log('background page loaded')
 
 browser.runtime.onMessage.addListener((request: unknown, sender) => {
+  if (isOffscreenCookieMessage(request)) return
+
   const totpEmailResponse = handleTotpAccountEmailMessage(request, sender)
   if (totpEmailResponse) return totpEmailResponse
 

@@ -28,5 +28,12 @@ export async function prepareExtensionDist(manifestOptions: ManifestOptions) {
       path.join(outDir, 'backgroundPage.html'),
       '<!doctype html>\n<html>\n  <head>\n    <meta charset="utf-8" />\n    <script src="backgroundPage.js"></script>\n  </head>\n</html>\n'
     )
+  } else {
+    // Chrome MV3 service workers lack document.cookie; an ephemeral offscreen
+    // document accesses the extension's OS-keyring-encrypted cookie store.
+    await writeFile(
+      path.join(outDir, 'offscreen.html'),
+      '<!doctype html>\n<html>\n  <head>\n    <meta charset="utf-8" />\n    <script src="offscreen.js"></script>\n  </head>\n</html>\n'
+    )
   }
 }

@@ -46,9 +46,14 @@ export interface ExtensionScript {
   entry: string
 }
 
+const manifestVersion = Number(process.env.MANIFEST_VERSION ?? 3)
+
 /** background and content scripts, each bundled into a single classic (IIFE) script */
 export const extensionScripts: ExtensionScript[] = [
   { name: 'backgroundPage', entry: 'src/background/backgroundPage.ts' },
+  ...(manifestVersion === 3
+    ? [{ name: 'offscreen', entry: 'src/background/offscreenCookieBridge.ts' }]
+    : []),
   { name: 'contentScript', entry: 'src/content-script/contentScript.ts' },
   { name: 'passkeyPage', entry: 'src/passkeys/pageEntry.ts' },
   { name: 'passkeyBridge', entry: 'src/passkeys/bridgeEntry.ts' },
